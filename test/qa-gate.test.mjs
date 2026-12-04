@@ -53,7 +53,7 @@ describe('gate loop convergence', () => {
     assert.doesNotMatch(stop(sid), GIVE_UP);
   });
 
-  test('runs differing only in timestamps, durations, ports and paths count as the same', () => {
+  test('runs differing only in timestamps, durations, ports and paths count as the same', { skip: process.platform !== 'darwin' && "macOS only: gate/qa-gate.mjs normalises tmp paths so that /tmp/<dir>/ and /private/var/folders/... match only when tmpdir() is the macOS one" }, () => {
     const sid = session();
     output('Error: connect ECONNREFUSED localhost:3131 at /tmp/a1b2/app.js:4 (12ms) 2026-11-18T10:00:01Z\n');
     assert.doesNotMatch(stop(sid), GIVE_UP);

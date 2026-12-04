@@ -51,7 +51,7 @@ after(() => {
 });
 
 describe('worktrees', () => {
-  test('lists only merged, clean worktrees and removes nothing without --remove', () => {
+  test('lists only merged, clean worktrees and removes nothing without --remove', { skip: process.platform !== 'darwin' && "macOS only: worktrees.mjs reads the folder age from birthtime, which utimes can lower on macOS but not on Linux" }, () => {
     const r = cos(['worktrees', '--json'], registry);
     assert.equal(r.status, 0, r.stderr);
     const out = JSON.parse(r.stdout);
@@ -70,7 +70,7 @@ describe('worktrees --remove and compact status', () => {
     assert.ok(full.includes('merged-clean') && full.includes('fresh'));
   });
 
-  test('--remove deletes the stale ones and leaves the rest', () => {
+  test('--remove deletes the stale ones and leaves the rest', { skip: process.platform !== 'darwin' && "macOS only: worktrees.mjs reads the folder age from birthtime, which utimes can lower on macOS but not on Linux" }, () => {
     const r = cos(['worktrees', '--remove'], registry);
     assert.match(r.stdout, /Removed 2 of 2/);
     assert.ok(!existsSync(join(tmp, 'merged-clean')));

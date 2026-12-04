@@ -13,6 +13,7 @@ const { splitCommands } = await import(HOOK);
 let tmp;
 let repo;
 let fakeGh;
+let fakeVercel;
 const MINE = 'acme/widgets';
 
 const sh = (cwd, ...args) => {
@@ -32,12 +33,34 @@ before(() => {
   fakeGh = join(tmp, 'gh');
   writeFileSync(fakeGh, `#!/bin/sh\nexec cat "$FAKE_PR"\n`);
   chmodSync(fakeGh, 0o755);
+  // A fake vercel. `project inspect`: only known-project exists. `api /v9/projects/<id>`: prj_1 is protected and live,
+  // prj_open has no protection, prj_new has no production deploy yet, anything else fails.
+  fakeVercel = join(tmp, 'vercel');
+  writeFileSync(fakeVercel, [
+    '#!/bin/sh',
+    'if [ "$1" = api ]; then',
+    '  case "$2" in',
+    `    /v9/projects/prj_1?teamId=team_1) echo '{"name":"site","ssoProtection":{"deploymentType":"all_except_custom_domains"},"targets":{"production":{"id":"d1"}}}' ;;`,
+    `    /v9/projects/prj_open?teamId=team_1) echo '{"name":"open-site","ssoProtection":null,"passwordProtection":null,"targets":{"production":{"id":"d2"}}}' ;;`,
+    `    /v9/projects/prj_pw?teamId=team_1) echo '{"name":"pw-site","passwordProtection":{"deploymentType":"all"},"targets":{"production":{"id":"d3"}}}' ;;`,
+    `    /v9/projects/prj_odd?teamId=team_1) echo '{"name":"odd-site","ssoProtection":{},"targets":{"production":{"id":"d4"}}}' ;;`,
+    '    /v9/projects/prj_slow?teamId=team_1) sleep 30 ;;',
+    `    /v9/projects/prj_lag*) sleep 11; echo '{"name":"lag","ssoProtection":{"deploymentType":"all"},"targets":{"production":{"id":"d5"}}}' ;;`,
+    `    /v9/projects/prj_new?teamId=team_1) echo '{"name":"new-site","ssoProtection":{"deploymentType":"preview"},"targets":{}}' ;;`,
+    '    *) echo "Error: Project not found. (404)" >&2; exit 1 ;;',
+    '  esac',
+    '  exit 0',
+    'fi',
+    '[ "$1 $2 $3" = "project inspect known-project" ]',
+    '',
+  ].join('\n'));
+  chmodSync(fakeVercel, 0o755);
 });
 after(() => rmSync(tmp, { recursive: true, force: true }));
 
 /** Runs the hook like Claude Code does. Returns the deny reason, or null when it lets the command through. */
 function hook(command, { cwd = repo, pr, stdin } = {}) {
-  const env = { ...process.env, GH_BIN: fakeGh, HOME: tmp };
+  const env = { ...process.env, GH_BIN: fakeGh, VERCEL_BIN: fakeVercel, HOME: tmp };
   if (pr) {
     const file = join(tmp, `pr-${Math.random().toString(36).slice(2)}.json`);
     writeFileSync(file, JSON.stringify(pr));
@@ -257,6 +280,431 @@ describe('gh pr merge', () => {
   });
   test('merge in a chain is still checked', () => {
     blocks(`git push origin main && gh pr merge 7 -R ${MINE}`, { pr: { ...green, statusCheckRollup: [run('FAILURE')] } });
+  });
+});
+
+describe('vercel', () => {
+  const NEW = /owner's step; the owner creates it and turns on Deployment Protection/;
+  const LIVE = /HARNESS_OWNER_GO_LIVE=1/;
+  let linked;
+  before(() => {
+    linked = join(tmp, 'linked');
+    mkdirSync(join(linked, '.vercel'), { recursive: true });
+    writeFileSync(join(linked, '.vercel', 'project.json'), '{"projectId":"prj_1","orgId":"team_1"}');
+  });
+  const inLinked = { get cwd() { return linked; } };
+
+  test('a deploy where no project is linked would create one: blocked', () => {
+    blocks('vercel deploy', { cwd: join(tmp, 'plain') }, NEW);
+    blocks('vercel', { cwd: join(tmp, 'plain') }, NEW);
+    blocks('vercel --yes', { cwd: join(tmp, 'plain') }, NEW);
+    blocks('vercel deploy --yes --token abc', { cwd: join(tmp, 'plain') }, NEW);
+    blocks('vercel deploy --project newsite --yes', { cwd: join(tmp, 'plain') }, NEW);
+    blocks(`vercel deploy --cwd ${join(tmp, 'plain')}`, inLinked, NEW);
+    blocks(`vercel ${join(tmp, 'plain')}`, inLinked, NEW);
+    blocks('vercel ../plain', inLinked, NEW);
+    blocks(`cd ${join(tmp, 'plain')} && vercel deploy`, inLinked, NEW);
+  });
+  test('a folder named by a variable is unknown, so it is blocked, but a literal --cwd is read', () => {
+    blocks('cd $APP && vercel deploy', inLinked, /named by a variable/);
+    allows(`cd $APP && vercel deploy --cwd ${linked}`, { cwd: join(tmp, 'plain') });
+  });
+  test('flags that only make a project are blocked everywhere', () => {
+    blocks('vercel deploy --create-if-missing --project x', inLinked, NEW);
+    blocks('vercel deploy --temporary', inLinked, NEW);
+    blocks('vercel link --yes --project x --create-if-missing', inLinked, NEW);
+  });
+  test('link without --project, project add/create, templates deploy are blocked', () => {
+    blocks('vercel link', { cwd: join(tmp, 'plain') }, NEW);
+    blocks('vercel link --yes', { cwd: join(tmp, 'plain') }, NEW);
+    blocks('vercel project add newsite', {}, NEW);
+    blocks('vercel projects add newsite', {}, NEW);
+    blocks('vercel project create newsite', {}, NEW);
+    blocks('vercel templates deploy next-starter', {}, NEW);
+    allows('vercel link --yes --project known-project', { cwd: join(tmp, 'plain') });
+    allows('vercel link -p known-project --yes', { cwd: join(tmp, 'plain') });
+    allows('vercel project ls');
+    allows('vercel projects inspect owners-site');
+    allows('vercel templates search blog');
+  });
+  test('production deploys, promote, alias set and domains add need the owner go-ahead', () => {
+    blocks('vercel deploy --prod', inLinked, LIVE);
+    blocks('vercel --prod', inLinked, LIVE);
+    blocks('vercel deploy --environment production', inLinked, LIVE);
+    blocks('vercel deploy --environment=production', inLinked, LIVE);
+    blocks('vercel deploy --target production', inLinked, LIVE);
+    blocks('vercel deploy -d --prod', inLinked, LIVE);
+    blocks('vercel deploy --meta a --prod', inLinked, LIVE);
+    blocks('vercel promote https://x-abc.vercel.app', {}, LIVE);
+    blocks('vercel alias set x-abc.vercel.app my.example.com', {}, LIVE);
+    blocks('vercel alias x-abc.vercel.app my.example.com', {}, LIVE);
+    blocks('vercel domains add my.example.com', {}, LIVE);
+    blocks('vercel domain add my.example.com', {}, LIVE);
+  });
+  test('HARNESS_OWNER_GO_LIVE=1 on that command lets production through; elsewhere it does not', () => {
+    allows('HARNESS_OWNER_GO_LIVE=1 vercel deploy --prod', inLinked);
+    allows('HARNESS_OWNER_GO_LIVE=1 vercel promote https://x-abc.vercel.app');
+    allows('env HARNESS_OWNER_GO_LIVE=1 vercel domains add my.example.com');
+    allows('HARNESS_OWNER_GO_LIVE=1 sh -c "vercel alias set a b"');
+    allows('HARNESS_OWNER_GO_LIVE=1 npx vercel --prod', inLinked);
+    blocks('export HARNESS_OWNER_GO_LIVE=1; vercel deploy --prod', inLinked, LIVE);
+    blocks('HARNESS_OWNER_GO_LIVE=1 true && vercel deploy --prod', inLinked, LIVE);
+    blocks('HARNESS_OWNER_GO_LIVE=0 vercel deploy --prod', inLinked, LIVE);
+  });
+  test('go-live counts only when set inline on that command, never from the shell the hook runs in', () => {
+    const input = JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'vercel deploy --prod' }, cwd: linked });
+    const r = spawnSync(process.execPath, [HOOK], { input, encoding: 'utf8', env: { ...process.env, HARNESS_OWNER_GO_LIVE: '1', VERCEL_BIN: fakeVercel, HOME: tmp } });
+    assert.match(JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason, LIVE);
+  });
+  test('go-live does not excuse creating a project', () => {
+    blocks('HARNESS_OWNER_GO_LIVE=1 vercel deploy --prod', { cwd: join(tmp, 'plain') }, NEW);
+    blocks('HARNESS_OWNER_GO_LIVE=1 vercel project add x', {}, NEW);
+  });
+  test('wrappers are seen through', () => {
+    blocks('npx vercel deploy', { cwd: join(tmp, 'plain') }, NEW);
+    blocks('npx -y vercel@latest deploy --prod', inLinked, LIVE);
+    blocks('bunx vercel --prod', inLinked, LIVE);
+    blocks('pnpm dlx vercel project add x', {}, NEW);
+    blocks('pnpm vercel promote x', {}, LIVE);
+    blocks('yarn dlx vercel link', { cwd: join(tmp, 'plain') }, NEW);
+    blocks('npm exec -- vercel domains add x.com', {}, LIVE);
+    blocks('sh -c "vercel deploy"', { cwd: join(tmp, 'plain') }, NEW);
+    blocks('bash -lc "vercel --prod"', inLinked, LIVE);
+    blocks("eval 'vercel promote x'", {}, LIVE);
+    blocks('echo "$(vercel deploy --prod)"', inLinked, LIVE);
+    blocks('timeout 60 vercel deploy --prod', inLinked, LIVE);
+    blocks(`${linked}/node_modules/.bin/vercel --prod`, inLinked, LIVE);
+    blocks('vc --prod', inLinked, LIVE);
+    blocks('git status && vercel deploy --prod', inLinked, LIVE);
+    blocks('v\\ercel deploy', { cwd: join(tmp, 'plain') }, NEW);
+    blocks('ver""cel deploy', { cwd: join(tmp, 'plain') }, NEW);
+    blocks("'vercel' --prod", inLinked, LIVE);
+  });
+  test('the second review: protection off, other production movers, monorepo runners, newer subcommands', () => {
+    const plain = { cwd: join(tmp, 'plain') };
+    blocks('vercel project protection disable my-app', inLinked, /Deployment Protection/);
+    blocks('vercel projects protection disable --password', inLinked, /Deployment Protection/);
+    allows('vercel project protection my-app', inLinked);
+    blocks('vercel project resume my-app', inLinked, LIVE);
+    blocks('vercel rolling-release start --deployment=dpl_1', inLinked, LIVE);
+    blocks('vercel rr approve', inLinked, LIVE);
+    blocks('vercel deploy-hooks create h --git-branch main', inLinked, LIVE);
+    blocks('vercel rollback', inLinked, LIVE);
+    blocks('vercel redeploy dpl_1 --target production', inLinked, LIVE);
+    allows('vercel redeploy dpl_1', inLinked);
+    allows('vercel rolling-release list', inLinked);
+    allows('vercel deploy-hooks ls', inLinked);
+    blocks('vercel deploy --target=Production', inLinked, LIVE);
+    blocks('vercel api /v10/projects -X POST -F name=x', inLinked, /can create projects/);
+    blocks('vercel api /v9/projects/x --method PATCH --input body.json', inLinked, /can create projects/);
+    allows('vercel api /v9/projects', inLinked);
+    allows('vercel api /v9/projects -X GET', inLinked);
+    blocks('pnpm --filter web exec vercel --prod', inLinked, /named by a variable/);
+    blocks('pnpm -C app exec vercel deploy', plain, /named by a variable/);
+    blocks('npm --prefix app exec vercel -- --prod', inLinked, /named by a variable/);
+    blocks('npm exec --workspace web vercel -- --prod', inLinked, /named by a variable/);
+    blocks('yarn workspace web vercel --prod', inLinked, /named by a variable/);
+    blocks('bun --cwd app x vercel --prod', inLinked, /named by a variable/);
+    blocks('npx -c "vercel --prod"', inLinked, LIVE);
+    blocks('npm exec -c "vercel project add x"', inLinked, NEW);
+    allows('npm --prefix app install vercel', plain);
+    allows('pnpm add -D vercel', plain);
+    for (const c of ['docs deploy', 'doctor', 'version', 'tokens ls', 'log x-abc.vercel.app', 'develop', 'api --help']) allows(`vercel ${c}`, inLinked);
+    blocks('vercel ln --yes', plain, NEW);
+    allows('vercel ln --yes --project known-project', plain);
+  });
+  test('link --project must name a project that already exists', () => {
+    const plain = { cwd: join(tmp, 'plain') };
+    blocks('vercel link --yes --project brand-new-site', plain, /no project "brand-new-site".*owner's step/);
+    blocks('npx vercel link --yes --project=brand-new-site', plain, NEW);
+    allows('vercel link --yes --project known-project', plain);
+  });
+  test('scripts that run vercel are opened: package.json scripts and shell files', () => {
+    const app = join(tmp, 'app');
+    mkdirSync(join(app, 'sub'), { recursive: true });
+    writeFileSync(join(app, 'package.json'), JSON.stringify({ scripts: { deploy: 'vercel deploy', ship: 'vercel --prod', build: 'next build', predeploy: 'echo hi', pg: 'git push upstream main', chain: 'npm run ship' } }));
+    writeFileSync(join(app, 'deploy.sh'), '#!/bin/sh\nset -e\nvercel --prod\n');
+    writeFileSync(join(app, 'ok.sh'), '#!/bin/sh\necho hi\n');
+    const here = { cwd: app };
+    blocks('npm run deploy', here, /owner/);
+    blocks('pnpm run ship', here, /owner/);
+    blocks('yarn ship', here, /owner/);
+    blocks('bun run ship', here, /owner/);
+    blocks('npm run chain', here, /owner/);
+    blocks('npm run deploy -- --prod', here, /owner/);
+    blocks('npm run pg', here, /upstream/);
+    blocks('cd sub && npm run ship', here, /owner/);
+    blocks('./deploy.sh', here, /owner/);
+    blocks('bash deploy.sh', here, /owner/);
+    blocks('sh -x ./deploy.sh', here, /owner/);
+    allows('npm run build', here);
+    allows('npm test', here);
+    allows('npm install', here);
+    allows('./ok.sh', here);
+    allows('bash ok.sh', here);
+    allows('npm run missing', here);
+  });
+  test('the third review: setup flows, shell syntax, monorepo scripts, unlink-then-deploy', () => {
+    const plain = { cwd: join(tmp, 'plain') };
+    for (const c of ['pull --yes', 'dev --yes', 'build --yes', 'curl /api --yes', 'git disconnect', 'env ls']) blocks(`vercel ${c}`, plain, NEW);
+    allows('vercel pull --yes', inLinked);
+    allows('vercel dev --local', plain);
+    blocks('{ vercel deploy --prod; }', inLinked, LIVE);
+    blocks('if true; then vercel deploy --prod; fi', inLinked, LIVE);
+    blocks('! vercel deploy --prod', inLinked, LIVE);
+    blocks('for i in 1; do vercel --prod; done', inLinked, LIVE);
+    blocks('if [ -d .vercel ]; then vercel deploy; fi', plain, NEW);
+    blocks('VERCEL deploy --prod', inLinked, LIVE);
+    blocks('npx VERCEL --prod', inLinked, LIVE);
+    blocks('rm -rf .vercel && vercel deploy --yes', inLinked, NEW);
+    blocks('git clean -fdx && vercel deploy', inLinked, NEW);
+    blocks('vercel env run -- vercel deploy --prod', inLinked, LIVE);
+    blocks('vercel env run -- npm exec vercel -- promote x', inLinked, LIVE);
+    allows('vercel env run -- npm run build', inLinked);
+    const mono = join(tmp, 'mono');
+    mkdirSync(join(mono, 'apps', 'web', 'sub'), { recursive: true });
+    mkdirSync(join(mono, 'sub'), { recursive: true });
+    writeFileSync(join(mono, 'package.json'), JSON.stringify({ scripts: { ship: 'vercel deploy --yes' } }));
+    writeFileSync(join(mono, 'apps', 'web', 'package.json'), JSON.stringify({ scripts: { deploy: 'vercel deploy --prod' } }));
+    writeFileSync(join(mono, 'd.sh'), 'vercel deploy --prod\n');
+    const top = { cwd: mono };
+    for (const c of ['npm run deploy --workspace=apps/web', 'npm -w apps/web run deploy', 'pnpm --filter web deploy', 'pnpm -C apps/web deploy', 'npm --prefix apps/web run deploy', 'yarn --cwd apps/web deploy', 'yarn workspace web deploy', 'npm --loglevel warn run ship']) blocks(c, top, /owner/);
+    blocks('npm run ship', { cwd: join(mono, 'sub') }, NEW);
+    blocks('source d.sh', top, /owner/);
+    blocks('. ./d.sh', top, /owner/);
+    blocks('bash -o pipefail d.sh', top, /owner/);
+    allows('npm --loglevel warn run build', top);
+    const loop = join(tmp, 'loop');
+    mkdirSync(loop);
+    writeFileSync(join(loop, 'package.json'), JSON.stringify({ scripts: { c: Array(150).fill('npm run c').join(' && ') } }));
+    const t = Date.now();
+    hook('npm run c', { cwd: loop });
+    assert.ok(Date.now() - t < 8000, 'self-recursive scripts are cut off');
+  });
+  test('the fourth review: option values, moved folders, stdin shells, budget, vercel words', () => {
+    const plain = { cwd: join(tmp, 'plain') };
+    blocks('npx --loglevel info vercel --prod --yes', inLinked, LIVE);
+    blocks('npx --loglevel info vercel --yes', plain, NEW);
+    blocks(`cd ${join(tmp, 'plain')} && cd ${linked} && cd - && vercel --yes`, inLinked, /named by a variable|owner/);
+    blocks(`pushd ${join(tmp, 'plain')} && pushd ${linked} && popd && vercel --yes`, inLinked, /owner/);
+    blocks(`env -C ${join(tmp, 'plain')} vercel --yes`, inLinked, NEW);
+    allows(`env -C ${linked} vercel deploy`, plain);
+    blocks("echo 'vercel --prod --yes' | sh", inLinked, /stdin/);
+    blocks("bash <<'EOF'\nvercel --prod --yes\nEOF", inLinked, /stdin/);
+    allows("bash <<'EOF'\necho hi\nEOF", inLinked);
+    blocks('vercel git connect', inLinked, LIVE);
+    allows('command -v vercel', plain);
+    const many = join(tmp, 'many');
+    mkdirSync(many);
+    writeFileSync(join(many, 'package.json'), JSON.stringify({ scripts: { build: 'tsc', prebuild: 'echo', postbuild: 'echo', deploy: 'vercel --prod' } }));
+    for (let i = 0; i < 40; i++) {
+      mkdirSync(join(many, 'packages', `p${i}`), { recursive: true });
+      writeFileSync(join(many, 'packages', `p${i}`, 'package.json'), JSON.stringify({ scripts: { build: 'tsc', prebuild: 'echo', postbuild: 'echo' } }));
+    }
+    allows('pnpm --filter "./packages/**" build', { cwd: many });
+  });
+  test('the fifth review: env -C with -c, bash -c --, other shells, recursive runners, find -exec, globs', () => {
+    const plain = { cwd: join(tmp, 'plain') };
+    const bad = join(tmp, 'plain');
+    blocks(`env -C ${bad} bash -c 'vercel deploy --yes'`, inLinked, NEW);
+    blocks(`env -C ${bad} npx -c 'vercel deploy --yes'`, inLinked, NEW);
+    blocks("bash -c -- 'vercel deploy --prod'", inLinked, LIVE);
+    blocks("ksh -c 'vercel deploy --prod'", inLinked, LIVE);
+    blocks("tcsh -c 'vercel deploy --prod'", inLinked, LIVE);
+    blocks("echo 'vercel --prod' | ksh", inLinked, /stdin/);
+    allows("cat > deploy.sh <<'EOF'\nvercel deploy\nEOF", inLinked);
+    const mono = join(tmp, 'mono');
+    for (const c of ['pnpm -r run deploy', 'pnpm --recursive run deploy', 'yarn workspaces foreach -A run deploy', 'npx turbo run deploy']) blocks(c, { cwd: mono }, /owner/);
+    blocks('pnpm -r exec vercel deploy --yes', inLinked, /owner/);
+    blocks('arch -arm64 vercel deploy --prod', inLinked, LIVE);
+    blocks('script -q /dev/null vercel deploy --prod', inLinked, LIVE);
+    blocks('find . -maxdepth 0 -exec vercel deploy --prod \;', inLinked, LIVE);
+    blocks('find . -name .vercel -exec rm -rf {} + ; vercel deploy --yes', inLinked, NEW);
+    blocks('{vercel,deploy,--prod}', inLinked, /glob or brace/);
+    blocks('~/.local/bin/vercel* deploy --prod', inLinked, /glob or brace/);
+    allows('find . -name "*.js" -exec echo {} \;', inLinked);
+  });
+  test('previews into an existing project are never blocked', () => {
+    for (const c of ['vercel deploy', 'vercel', 'vercel deploy --yes', 'vercel deploy --target=preview', 'npx vercel deploy', 'bunx vercel deploy --yes', "sh -c 'vercel deploy'", 'vercel deploy>log 2>&1', 'vercel deploy | tee out', 'HARNESS_X=1 vercel deploy', 'vercel ls', 'vercel inspect x', 'vercel logs x']) allows(c, inLinked);
+    blocks('vercel deploy', { cwd: join(tmp, 'plain') }, NEW);
+  });
+  test('the eighth review: shells fed through odd pipe forms, split vercel words', () => {
+    for (const c of ['echo vercel --prod | /bin/sh', 'echo vercel --prod |& sh', 'bash < <(echo vercel --prod)', 'echo vercel --prod | env bash', 'echo vercel --prod | command sh', 'echo vercel --prod | nice sh', 'echo vercel --prod | busybox sh', 'echo vercel --prod | xargs -I{} sh -c {}', 'echo vercel --prod | source /dev/stdin', 'echo vercel --prod | . /dev/stdin', 'echo vercel --prod | "sh"', "echo vercel --prod | 's'h", 'echo verc\'\'el --prod | sh', 'echo v""ercel --prod | sh', 'echo ver${x}cel --prod | sh']) blocks(c, inLinked, /stdin|shell/);
+    for (const c of ['sh -s -- <<EOF\nvercel --prod\nEOF', "sh 0<<<'vercel --prod'", 'echo vercel --prod | sudo -u root sh', 'echo vercel --prod | env -u X sh', 'echo vercel --prod | nice -n 5 sh', 'echo vercel --prod | timeout 5 sh', 'echo vercel --prod | /usr/bin/env sh', 'echo vercel --prod | (sh)', 'echo vercel --prod | { sh; }', 'echo vercel --prod | caffeinate sh', 'echo vercel --prod | tee >(sh)', 'eval "$(echo vercel --prod)"']) blocks(c, inLinked, /stdin|shell/);
+    for (const c of ['echo --prod | xargs vercel', 'echo deploy --prod | xargs npx vercel', 'parallel vercel ::: --prod', 'echo --prod | parallel vercel', 'tee >(env sh) < /dev/null; echo vercel', 'echo vercel --prod | tee >(nice sh)', 'echo vercel --prod | tee >(fish)', "bash -o errexit <<< 'vercel --prod'", 'echo vercel --prod | sh>log', 'source <(echo vercel --prod)', 'echo vercel --prod | setsid sh', 'echo vercel --prod | su -c sh']) blocks(c, inLinked, /stdin|shell/);
+    for (const c of ['eval "$(fnm env)"; vercel deploy --yes', 'eval "$(/opt/homebrew/bin/brew shellenv)" && vercel deploy', 'vercel deploy && eval "$(ssh-agent -s)"']) allows(c, inLinked);
+    for (const c of ['vercel deploy | xargs -n1 open', 'vercel deploy | xargs -I{} curl {}', 'vercel deploy | grep -v x | xargs echo', 'vercel deploy | tee shell.log']) allows(c, inLinked);
+    allows('vercel logs x | bash-completion', inLinked);
+    allows('vercel ls | sh-thing', inLinked);
+    allows('vercel ls | grep sh', inLinked);
+  });
+  test('the seventh review: substitutions in redirect targets, escaped quotes', () => {
+    blocks('echo hi > "$(vercel --prod)"', inLinked, LIVE);
+    blocks('cat < "$(vercel deploy --prod)"', inLinked, LIVE);
+    blocks('echo hi > `vercel --prod`', inLinked, LIVE);
+    blocks('cat <<<"$(vercel --prod)"', inLinked, LIVE);
+    blocks("echo \\'; echo vercel --prod | sh; echo \\'", inLinked, /stdin|shell/);
+    blocks("# don't\necho vercel --prod | sh", inLinked, /stdin|shell/);
+    blocks("# it's\nsh <<EOF\nvercel --prod\nEOF", inLinked, /stdin|shell/);
+    blocks("echo it's; echo vercel --prod | sh", inLinked, /stdin|shell/);
+    blocks('echo vercel deploy --prod \\ # | sh', inLinked, /stdin|shell/);
+    blocks("printf $'vercel deploy --prod #\\' #' | sh", inLinked, /stdin|shell/);
+    allows('echo hi > "out file.txt"', inLinked);
+    allows('echo hi > $(date).txt', inLinked);
+  });
+  test('the sixth review: redirects, cross-env/dotenv, zsh forms, attached chdir, string runners', () => {
+    const bad = join(tmp, 'plain');
+    blocks(`cd ${bad} && vercel>log`, inLinked, NEW);
+    blocks('vc --prod>o', inLinked, LIVE);
+    blocks('vercel deploy --prod>/dev/null', inLinked, LIVE);
+    blocks('vercel deploy --prod</dev/null', inLinked, LIVE);
+    blocks('vercel deploy --target=production>log', inLinked, LIVE);
+    blocks('vercel promote>log dpl_x', inLinked, LIVE);
+    blocks('vercel deploy --prod 2>&1 | tee x', inLinked, LIVE);
+    blocks('eval "vercel deploy --prod>/dev/null"', inLinked, LIVE);
+    allows('vercel deploy > out.txt 2>&1', inLinked);
+    allows('echo hi > vercel.txt', inLinked);
+    blocks('cross-env A=1 vercel --prod', inLinked, LIVE);
+    blocks('dotenv -e .env -- vercel --prod', inLinked, LIVE);
+    blocks('corepack pnpm dlx vercel --prod', inLinked, LIVE);
+    blocks("busybox sh -c 'vercel --prod'", inLinked, LIVE);
+    const ci = join(tmp, 'ci');
+    mkdirSync(ci);
+    writeFileSync(join(ci, 'package.json'), JSON.stringify({ scripts: { deploy: 'cross-env NODE_ENV=production vercel --prod', pub: 'dotenv -e .env -- vercel deploy --prod', ship: 'npm-run-all build deploy', t2: 'turbo run deploy' } }));
+    for (const c of ['npm run deploy', 'npm run pub', 'npm run ship', 'npm run t2', 'turbo run deploy']) blocks(c, { cwd: ci }, /owner/);
+    blocks("$'vercel' deploy --prod", inLinked, LIVE);
+    blocks('=vercel deploy --prod', inLinked, LIVE);
+    blocks('noglob vercel deploy --prod', inLinked, LIVE);
+    blocks(`env --chdir=${bad} vercel deploy`, inLinked, NEW);
+    blocks(`env -C${bad} vercel deploy`, inLinked, NEW);
+    blocks(`sudo -D${bad} vercel deploy`, inLinked, NEW);
+    blocks("watch -n 1 'vercel deploy --prod'", inLinked, LIVE);
+    blocks("script -q -c 'vercel --prod' /dev/null", inLinked, LIVE);
+    blocks("flock /tmp/l -c 'vercel --prod'", inLinked, LIVE);
+    blocks("git -c alias.d='!vercel deploy --prod' d", inLinked, LIVE);
+    blocks("git submodule foreach 'vercel --prod'", inLinked, LIVE);
+    blocks("git rebase -x 'vercel --prod' HEAD~1", inLinked, LIVE);
+    allows('git commit -m "vercel deploy --prod docs"', inLinked);
+    blocks('echo "fix vercel wall: catch | bash"', inLinked, /stdin|shell/);
+    blocks('git commit -m "walls: stop curl vercel | sh"', inLinked, /stdin|shell/);
+    blocks("echo 'vercel --prod' | sh", inLinked, /stdin/);
+  });
+  test('a preview into a linked project that is public or never went live is blocked', () => {
+    const link = (name, json) => {
+      const d = join(tmp, name);
+      mkdirSync(join(d, '.vercel'), { recursive: true });
+      writeFileSync(join(d, '.vercel', 'project.json'), json);
+      return { cwd: d };
+    };
+    const open = link('open', '{"projectId":"prj_open","orgId":"team_1"}');
+    const fresh = link('fresh', '{"projectId":"prj_new","orgId":"team_1"}');
+    const gone = link('gone', '{"projectId":"prj_gone","orgId":"team_1"}');
+    const broken = link('broken', '{"projectId":"../x?y","orgId":"team_1"}');
+    blocks('vercel deploy', open, /no Deployment Protection/);
+    blocks('vercel', open, /no Deployment Protection/);
+    blocks('vercel deploy --yes', fresh, /first deploy goes to production/);
+    blocks('vercel deploy', gone, /could not read this project's settings/);
+    blocks('vercel deploy', broken, /could not read this project's settings/);
+    blocks(`vercel deploy --cwd ${fresh.cwd}`, inLinked, /first deploy goes to production/);
+    allows('HARNESS_OWNER_GO_LIVE=1 vercel deploy', fresh);
+    allows('vercel deploy', inLinked);
+    allows('vercel deploy', link('pw', '{"projectId":"prj_pw","orgId":"team_1"}'));
+    blocks('vercel deploy', link('odd', '{"projectId":"prj_odd","orgId":"team_1"}'), /no Deployment Protection/);
+    blocks('vercel deploy', link('otherteam', '{"projectId":"prj_1","orgId":"team_2"}'), /could not read/);
+    blocks(`vercel deploy ${fresh.cwd}`, inLinked, /first deploy goes to production/);
+    blocks('vercel deploy --prebuilt --target preview', open, /no Deployment Protection/);
+  });
+  test('VERCEL_PROJECT_ID / VERCEL_ORG_ID point the CLI at another project: blocked', () => {
+    blocks('VERCEL_PROJECT_ID=prj_open vercel deploy', inLinked, /VERCEL_PROJECT_ID or VERCEL_ORG_ID/);
+    blocks('export VERCEL_ORG_ID=team_9; vercel deploy', inLinked, /VERCEL_PROJECT_ID or VERCEL_ORG_ID/);
+    blocks('export VERCEL_PROJECT_ID=prj_open && vercel', inLinked, /VERCEL_PROJECT_ID or VERCEL_ORG_ID/);
+    blocks("export VERCEL_PROJ''ECT_ID=prj_open; vercel deploy", inLinked, /VERCEL_PROJECT_ID or VERCEL_ORG_ID/);
+    blocks('export "VERCEL_PROJECT"_ID=prj_open; vercel deploy', inLinked, /VERCEL_PROJECT_ID or VERCEL_ORG_ID/);
+    blocks('declare -x VERCEL_\\PROJECT_ID=prj_open; vercel deploy', inLinked, /VERCEL_PROJECT_ID or VERCEL_ORG_ID/);
+    blocks('export $(cat ids.env); vercel deploy', inLinked, /VERCEL_PROJECT_ID or VERCEL_ORG_ID/);
+    blocks('set -a; . ./ids.env; vercel deploy', inLinked, /VERCEL_PROJECT_ID or VERCEL_ORG_ID/);
+  });
+  test('a shell startup file that sets VERCEL_PROJECT_ID blocks every deploy', () => {
+    const rc = join(tmp, '.zshenv');
+    writeFileSync(rc, 'export VERCEL_PROJECT_ID=prj_open\n');
+    try {
+      blocks('vercel deploy', inLinked, /shell startup file/);
+    } finally {
+      rmSync(rc);
+    }
+    allows('vercel deploy', inLinked);
+  });
+  test('three slow lookups in one line share a budget that ends well inside the hook timeout', () => {
+    const dirs = ['lag1', 'lag2', 'lag3'].map((n) => {
+      const d = join(tmp, n);
+      mkdirSync(join(d, '.vercel'), { recursive: true });
+      writeFileSync(join(d, '.vercel', 'project.json'), `{"projectId":"prj_${n}","orgId":"team_1"}`);
+      return d;
+    });
+    const started = Date.now();
+    blocks(dirs.map((d) => `vercel deploy --cwd ${d}`).join('; '), inLinked, /could not read/);
+    const took = Date.now() - started;
+    assert.ok(took > 25_000 && took < 36_000, `took ${took} ms`);
+  });
+  test('Vercel lookups stop well inside the hook timeout, and a slow one blocks', () => {
+    const slow = join(tmp, 'slow');
+    mkdirSync(join(slow, '.vercel'), { recursive: true });
+    writeFileSync(join(slow, '.vercel', 'project.json'), '{"projectId":"prj_slow","orgId":"team_1"}');
+    const started = Date.now();
+    blocks('vercel deploy; vercel deploy --cwd . ; vercel deploy ./', { cwd: slow }, /could not read/);
+    assert.ok(Date.now() - started < 40_000, `took ${Date.now() - started} ms`);
+  });
+  test('a command name from a variable, substitution or escape code in a vercel line is blocked', () => {
+    blocks('V=vercel; $V deploy', inLinked, /plain name/);
+    blocks("$'\\x76ercel' deploy", inLinked, /plain name/);
+    blocks('`which vercel` deploy', inLinked, /plain name/);
+    allows('"$NODE" build.js', inLinked);
+    allows('\\ls -la', inLinked);
+    blocks('x=ver; ${x}cel deploy --prod', inLinked, /plain name/);
+    blocks("a=$(printf '\\x76ercel'); $a deploy --prod", inLinked, /plain name/);
+    allows('"$HOME/bin/tool" --version', inLinked);
+    blocks('read x; $x deploy', inLinked, /plain name/);
+    blocks('eval "$(cat .env.deploy)"; vercel deploy', inLinked, /VERCEL_PROJECT_ID or VERCEL_ORG_ID/);
+    allows('ROOT=$(git rev-parse --show-toplevel); $ROOT/scripts/test.sh', inLinked);
+    allows('BIN=./node_modules/.bin; $BIN/eslint .', inLinked);
+    allows('PY=python3; $PY x.py', inLinked);
+    allows('make CC=clang && $CC -v', inLinked);
+    blocks('x=VER; ${x,,}cel deploy --prod', inLinked, /plain name/);
+    blocks('set -- ver; ${1}cel deploy --prod', inLinked, /plain name/);
+    allows('set -euo pipefail; npm test', inLinked);
+    blocks("x=vxrcel; ${x/x/e} deploy --prod", inLinked, /plain name/);
+    blocks("x=ver; ${x}cel deploy --prod; x=foo", inLinked, /plain name/);
+    blocks("x=ver; ${UNSET}${x}cel deploy --prod", inLinked, /plain name/);
+    allows("$CC -DDEBUG=1 main.c", inLinked);
+    allows("$PYTHON -m pytest --maxfail=1", inLinked);
+    allows("NODE_ENV=test $NPM test", inLinked);
+    allows("git log --format=%H; $PAGER x", inLinked);
+  });
+  test('false positives: reads, linked previews and unrelated text pass', () => {
+    allows('vercel ls');
+    allows('vercel list');
+    allows('vercel inspect x-abc.vercel.app');
+    allows('vercel logs x-abc.vercel.app');
+    allows('vercel whoami');
+    allows('vercel env ls', inLinked);
+    allows('vercel --version');
+    allows('vercel deploy --help', { cwd: join(tmp, 'plain') });
+    allows('vercel alias ls');
+    allows('vercel alias rm my.example.com');
+    allows('vercel domains ls');
+    allows('vercel domains inspect my.example.com');
+    allows('vercel deploy', inLinked);
+    allows('vercel', inLinked);
+    allows('vercel deploy --yes --token abc', inLinked);
+    allows('vercel deploy --prebuilt --meta note=prod', inLinked);
+    allows(`vercel deploy ${linked}`, { cwd: join(tmp, 'plain') });
+    allows(`vercel deploy --cwd ${linked}`, { cwd: join(tmp, 'plain') });
+    allows(`cd ${linked} && npx vercel`, { cwd: join(tmp, 'plain') });
+    allows('npm install vercel', { cwd: join(tmp, 'plain') });
+    allows('npm run build', { cwd: join(tmp, 'plain') });
+    allows('echo "run vercel --prod later" && ls');
+    allows("git commit -m 'vercel deploy --prod'");
+    allows(`git commit -m "$(cat <<'EOF'\nDocs: vercel --prod needs the owner\nEOF\n)"`);
   });
 });
 

@@ -1,12 +1,14 @@
 #!/usr/bin/env node
-// PreToolUse hook on Bash: turns three CLAUDE.md rules into walls.
+// PreToolUse hook on Bash: turns four CLAUDE.md rules into walls.
 //   1. `git push` goes only to `origin` (a named remote, a URL, or the branch's default push remote).
 //   2. `gh pr ...` and `gh repo ...` name the repo (-R/--repo) and it is the owner/repo of the folder's origin.
 //   3. `gh pr merge` runs only when `cos.mjs pr-check` passes: checks green, a named reviewer (Opus for risky
 //      diffs), Asked vs delivered with a scope pass, a Security audit line, and no open owner questions on a public base.
+//   4. `vercel` never creates a project (the owner does) and never goes to production without the owner's go-ahead
+//      (HARNESS_OWNER_GO_LIVE=1 on that one command, set by the hub after the owner says yes in chat).
 // Any error of its own lets the command through (exit 0, no output), so a bug here never blocks all Bash.
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -123,6 +125,7 @@ export function splitCommands(src) {
         word += src[i];
       }
     } else if (c === '`') i = substitution(i);
+    else if (c === '$' && (src[i + 1] === "'" || src[i + 1] === '"')) continue;
     else if (c === '$' && src[i + 1] === '(' && src[i + 2] === '(') {
       const end = closeParen(src, i + 1);
       word += src.slice(i, end);
@@ -143,6 +146,27 @@ export function splitCommands(src) {
       const h = heredocAt(src, i);
       heredocs.push(h);
       i = h.end - 1;
+    } else if ((c === '>' || c === '<') && src[i + 1] !== '(') {
+      // A redirection ends the word (`vercel>log`) and its target is not part of the command.
+      if (inWord && /^\d+$/.test(word)) {
+        word = '';
+        inWord = false;
+      } else endWord();
+      while ('<>&|'.includes(src[i + 1] ?? 'x')) i++;
+      while (src[i + 1] === ' ' || src[i + 1] === '\t') i++;
+      for (i++; i < src.length && !' \t\n;&|()<>'.includes(src[i]); i++) {
+        if (src[i] === '\\') i++;
+        else if (src[i] === '`' || (src[i] === '$' && src[i + 1] === '(')) i = substitution(i);
+        else if (src[i] === '"') {
+          for (i++; i < src.length && src[i] !== '"'; i++) {
+            if (src[i] === '\\') i++;
+            else if (src[i] === '`' || (src[i] === '$' && src[i + 1] === '(')) i = substitution(i);
+          }
+        } else if (src[i] === "'") i = src.indexOf("'", i + 1) < 0 ? src.length : src.indexOf("'", i + 1);
+      }
+      word = '';
+      inWord = false;
+      i--;
     } else if (c === '\n') {
       endCmd();
       if (heredocs.length) i = skipBodies(src, i, heredocs);
@@ -173,15 +197,32 @@ const WRAPPERS = {
   nice: ['-n', '--adjustment'],
   stdbuf: ['-i', '-o', '-e', '--input', '--output', '--error'],
   caffeinate: ['-t', '-w'],
+  arch: ['-arch'],
+  script: ['-t'],
+  flock: ['-w', '-E'],
+  watch: ['-n', '-d'],
+  unbuffer: [],
+  doas: ['-u', '-C'],
+  noglob: [],
+  nocorrect: [],
+  corepack: [],
+  busybox: [],
+  'cross-env': [],
+  dotenv: ['-e', '-p', '--path', '-c'],
+  'env-cmd': ['-f', '-e'],
   xargs: ['-I', '-J', '-L', '-n', '-P', '-R', '-s', '-S', '-d', '-E', '-a'],
   timeout: ['-s', '--signal', '-k', '--kill-after'],
 };
-const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash']);
+// Shell syntax that can stand before the command it runs: `if x; then vercel ...; fi`, `{ vercel ...; }`, `! vercel ...`.
+const SHELL_WORDS = new Set(['{', '}', '!', 'if', 'then', 'else', 'elif', 'do', 'while', 'until', 'fi', 'done']);
+const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'csh', 'tcsh', 'fish']);
 const REMOTE_CONFIG = /^(remote\.|url\.|branch\.[^=]*\.(remote|pushremote)=)/i;
 
 /** Drops `FOO=1`, `env`, `sudo`, `timeout 30` and similar prefixes. Returns {env, words}. */
 function unwrap(words) {
   const env = {};
+  let chdir = null;
+  let inner = null;
   let i = 0;
   while (i < words.length) {
     const w = words[i];
@@ -190,12 +231,31 @@ function unwrap(words) {
       i++;
       continue;
     }
+    if (SHELL_WORDS.has(w)) {
+      i++;
+      continue;
+    }
     const valued = WRAPPERS[basename(w)];
     if (!valued) break;
-    for (i++; i < words.length && words[i].startsWith('-'); i++) if (valued.includes(words[i])) i++;
-    if (basename(w) === 'timeout') i++;
+    for (i++; i < words.length && words[i].startsWith('-'); i++) {
+      const isEnvSudo = ['env', 'sudo'].includes(basename(w));
+      const attached = words[i].match(/^--chdir=(.*)$/) ?? (isEnvSudo ? words[i].match(/^-[CD](.+)$/) : null);
+      if (attached && isEnvSudo) chdir = attached[1];
+      if (['script', 'flock'].includes(basename(w)) && words[i] === '-c') {
+        inner = words[++i] ?? null;
+        continue;
+      }
+      if (!valued.includes(words[i])) continue;
+      if (['env', 'sudo'].includes(basename(w)) && ['-C', '--chdir', '-D'].includes(words[i]) && !(basename(w) === 'sudo' && words[i] === '-C')) chdir = words[i + 1] ?? '';
+      i++;
+    }
+    if (['timeout', 'script', 'flock'].includes(basename(w))) i++;
+    if (basename(w) === 'flock' && words[i] === '-c') {
+      inner = words[i + 1] ?? null;
+      i += 2;
+    }
   }
-  return { env, words: words.slice(i) };
+  return { env, words: words.slice(i), chdir, inner };
 }
 
 /** `owner/repo` (lowercase) from `[HOST/]OWNER/REPO`, a github URL or an scp-style remote; null otherwise. */
@@ -219,12 +279,66 @@ function git(cwd, args) {
 export const realDeps = {
   originUrl: (cwd) => git(cwd, ['remote', 'get-url', 'origin']),
   config: (cwd, key) => git(cwd, ['config', '--get', key]),
+  linked: (dir) => existsSync(join(dir, '.vercel', 'project.json')),
+  // Read-only: asks Vercel whether the owner's scope already has this project (name or id). Any failure counts as "no".
+  projectExists: (name, scope) => {
+    const timeout = vercelTimeLeft(20_000);
+    if (!timeout) return false;
+    const r = spawnSync(vercelBin(), ['project', 'inspect', name, ...(scope ? ['--scope', scope] : [])], { encoding: 'utf8', timeout, stdio: ['ignore', 'pipe', 'pipe'] });
+    return r.status === 0;
+  },
+  // Read-only GET of the project a linked folder points at. Returns null when it can't be read.
+  vercelProject: (dir) => {
+    let link;
+    try {
+      link = JSON.parse(readFileSync(join(dir, '.vercel', 'project.json'), 'utf8'));
+    } catch {
+      return null;
+    }
+    if (typeof link.projectId !== 'string' || !/^[\w-]+$/.test(link.projectId)) return null;
+    const team = typeof link.orgId === 'string' && /^team_[\w-]+$/.test(link.orgId) ? `?teamId=${link.orgId}` : '';
+    const key = `${link.projectId}${team}`;
+    if (vercelLookups.has(key)) return vercelLookups.get(key);
+    const timeout = vercelTimeLeft(15_000);
+    if (!timeout) return null;
+    const r = spawnSync(vercelBin(), ['api', `/v9/projects/${key}`], { encoding: 'utf8', timeout, stdio: ['ignore', 'pipe', 'pipe'] });
+    if (r.status !== 0) return null;
+    try {
+      const p = JSON.parse(r.stdout);
+      const guards = (x) => PROTECTED_TYPES.has(x?.deploymentType);
+      const project = { name: p.name ?? link.projectId, protected: guards(p.ssoProtection) || guards(p.passwordProtection), hasProduction: Boolean(p.targets?.production) };
+      vercelLookups.set(key, project);
+      return project;
+    } catch {
+      return null;
+    }
+  },
   branch: (cwd) => git(cwd, ['symbolic-ref', '--quiet', '--short', 'HEAD']),
   prCheck: (ref) => {
     const r = spawnSync(process.execPath, [join(HARNESS, 'cos.mjs'), 'pr-check', ref], { encoding: 'utf8', timeout: 60_000 });
     return { code: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}`, error: r.error?.message };
   },
 };
+
+// Every value Vercel documents for Deployment Protection covers preview URLs. Anything else counts as unprotected.
+const PROTECTED_TYPES = new Set(['all', 'preview', 'prod_deployment_urls_and_all_previews', 'all_except_custom_domains']);
+// Vercel lookups share one time budget per hook call, kept well under the 45s hook timeout: a killed hook lets the command run.
+let vercelDeadline = 0;
+let vercelIdsNamed = false;
+// A shell startup file can export the ids for every later command, where no one command shows them.
+const rcNamesVercelIds = () => ['.zshenv', '.zshrc', '.zprofile', '.bashrc', '.bash_profile', '.profile'].some((f) => {
+  try {
+    return /VERCEL_(PROJECT|ORG)_ID/.test(readFileSync(join(homedir(), f), 'utf8'));
+  } catch {
+    return false;
+  }
+});
+const vercelLookups = new Map();
+const vercelTimeLeft = (cap) => {
+  const left = Math.min(cap, vercelDeadline - Date.now());
+  return left >= 1000 ? left : 0;
+};
+const vercelBin = () => process.env.VERCEL_BIN || (existsSync(join(homedir(), '.local', 'bin', 'vercel')) ? join(homedir(), '.local', 'bin', 'vercel') : 'vercel');
 
 const expandHome = (p) => {
   const t = p.replace(/^(\$HOME|\$\{HOME\})(?=\/|$)/, '~');
@@ -378,17 +492,305 @@ function checkAutoMerge(rest, ref, r, out) {
   return null;
 }
 
+// ---- vercel ----
+
+// Options that take a value, so the value is not mistaken for the subcommand or the path.
+const VERCEL_VALUE = new Set(['--cwd', '-A', '--local-config', '-Q', '--global-config', '-t', '--token', '-S', '--scope', '--team', '-T', '-e', '--env', '-b', '--build-env', '-m', '--meta', '--target', '--environment', '--regions', '-n', '--name', '-p', '--project', '--archive', '--delete-project-after', '-X', '--method', '-F', '-f', '--field', '--raw-field', '--input', '-H', '--header']);
+const VERCEL_SUBCOMMANDS = new Set(['deploy', 'bisect', 'build', 'ci', 'curl', 'dev', 'httpstat', 'init', 'inspect', 'list', 'ls', 'promote', 'redeploy', 'remove', 'rm', 'rollback', 'rolling-release', 'templates', 'cache', 'deploy-hooks', 'env', 'environments', 'flags', 'git', 'link', 'microfrontends', 'open', 'project', 'projects', 'pull', 'alias', 'aliases', 'certs', 'cert', 'dns', 'domains', 'domain', 'redirects', 'routes', 'ai-gateway', 'blob', 'crons', 'daemons', 'global-config', 'sandbox', 'schedules', 'storage', 'vcr', 'activity', 'agent-runs', 'alerts', 'comments', 'drains', 'firewall', 'health', 'kms', 'logs', 'metrics', 'monitors', 'security', 'traces', 'webhooks', 'billing', 'buy', 'login', 'logout', 'organizations', 'pricing', 'signup', 'switch', 'teams', 'team', 'telemetry', 'whoami', 'help', 'upgrade', 'install', 'integration', 'mcp', 'secrets', 'agent', 'api', 'changelog', 'connect', 'docs', 'doctor', 'dr', 'feedback', 'kb', 'setup', 'skills', 'tokens', 'token-pass', 'tokenpass', 'version', 'versions', 'ln', 'log', 'develop', 'i', 'ir', 'integration-resource', 'mf', 'rr', 'cron', 'daemon', 'drain', 'deploy-hook', 'edge-config', 'status-page', 'redirect', 'webhook', 'environment', 'target', 'targets']);
+const VERCEL_ALIAS = { ln: 'link', rr: 'rolling-release', develop: 'dev', 'deploy-hook': 'deploy-hooks', domain: 'domains', aliases: 'alias', projects: 'project' };
+// Flags whose only job is to make a project.
+const VERCEL_CREATES = new Set(['--create-if-missing', '--temporary', '--delete-project-after']);
+const VERCEL_RUNNERS = new Set(['npx', 'bunx', 'pnpx', 'pnpm', 'yarn', 'npm', 'bun', 'npm-run-all', 'run-s', 'run-p', 'turbo', 'nx', 'lerna']);
+const STRING_RUNNERS = new Set(['watch', 'tmux', 'concurrently', 'parallel', 'screen']);
+// Package-manager verbs that handle `vercel` as a package, not as a program to run.
+const RUNNER_NOT_RUN = new Set(['install', 'i', 'add', 'remove', 'rm', 'uninstall', 'update', 'up', 'upgrade', 'info', 'view', 'show', 'why', 'list', 'ls', 'init', 'publish', 'pack', 'link', 'unlink', 'audit', 'outdated', 'cache', 'config', 'set', 'get', 'search']);
+// Runner options that take a value, so the value is not mistaken for the verb (`npm --loglevel info run x`).
+const RUNNER_VALUE = new Set(['--loglevel', '--prefix', '-C', '--dir', '--cwd', '--filter', '-F', '--workspace', '-w', '--registry', '--cache', '--userconfig', '--script-shell', '-p', '--package', '-c', '--call', '--reporter', '--config']);
+/** The package manager's own verb: the first word that is not an option or an option's value. */
+const runnerVerb = (args) => {
+  for (let j = 0; j < args.length; j++) {
+    if (!args[j].startsWith('-')) return args[j];
+    if (!args[j].includes('=') && RUNNER_VALUE.has(args[j])) j++;
+  }
+  return undefined;
+};
+const RUNNER_CHDIR = /^(-C|--dir|--prefix|--cwd|--filter|-F|--workspace|-w|--workspaces|-r|--recursive|-A|--all)(=|$)/;
+const MONOREPO_TOOLS = new Set(['workspace', 'workspaces', 'turbo', 'nx', 'lerna', 'foreach']);
+const isVercelBin = (w) => /^(vercel|vc)$/i.test(basename(w).replace(/@[^/]*$/, ''));
+
+const VERCEL_NO_PROJECT = 'creating a Vercel project is the owner\'s step; the owner creates it and turns on Deployment Protection';
+
+function parseVercel(args) {
+  const out = { positionals: [], flags: new Map(), help: false };
+  for (let j = 0; j < args.length; j++) {
+    const a = args[j];
+    if (a === '--') {
+      out.positionals.push(...args.slice(j + 1));
+      break;
+    }
+    if (!a.startsWith('-')) {
+      out.positionals.push(a);
+      continue;
+    }
+    const eq = a.indexOf('=');
+    const key = eq > 0 ? a.slice(0, eq) : a;
+    const value = eq > 0 ? a.slice(eq + 1) : VERCEL_VALUE.has(a) ? (args[++j] ?? '') : true;
+    out.flags.set(key, value);
+    if (['--help', '-h', '--version', '-v'].includes(key)) out.help = true;
+  }
+  return out;
+}
+
+/** @returns {string | null} a reason to block this `vercel ...` invocation, or null */
+function checkVercel(args, env, dir, deps) {
+  const p = parseVercel(args);
+  if (p.help) return null;
+  const flag = (...names) => names.map((n) => p.flags.get(n)).find((v) => v !== undefined);
+  const first = p.positionals[0];
+  const implicit = !first || !VERCEL_SUBCOMMANDS.has(first);
+  const sub = implicit ? 'deploy' : (VERCEL_ALIAS[first] ?? first);
+  const second = p.positionals[implicit ? 99 : 1];
+  const goLive = env.HARNESS_OWNER_GO_LIVE === '1';
+  const production = (why) => (goLive ? null : `\`vercel ${why}\` puts a site on the public internet. Only the owner can approve that: ask the owner in chat. The hub runs it after their go-ahead, with HARNESS_OWNER_GO_LIVE=1 on that one command. A worker deploys a preview (no --prod) to a project the owner already made.`);
+
+  const made = [...VERCEL_CREATES].find((f) => p.flags.has(f));
+  if (made) return `\`vercel ... ${made}\` creates a Vercel project: ${VERCEL_NO_PROJECT}. Deploy a preview to a project the owner already made and linked.`;
+
+  if (sub === 'git' && second === 'connect') return production('git connect');
+  // Each of these runs the "set up and link a new project" flow when the folder is not linked.
+  if (['pull', 'dev', 'build', 'curl', 'git', 'env'].includes(sub) && !(sub === 'dev' && p.flags.has('--local'))) {
+    const cwdFlag = flag('--cwd');
+    const base = typeof cwdFlag === 'string' ? (dir === null ? resolve(expandHome(cwdFlag)) : resolve(dir, expandHome(cwdFlag))) : dir;
+    if (base === null || /[$`]/.test(expandHome(`${cwdFlag ?? ''}`)) || !deps.linked(base)) return `\`vercel ${sub}\` in ${base ?? 'a folder named by a variable'}, which has no .vercel/project.json, can set up and create a new Vercel project: ${VERCEL_NO_PROJECT}. Link the folder to the owner's project first: \`vercel link --yes --project <name>\`.`;
+  }
+  if (sub === 'deploy') {
+    const path = implicit ? first : p.positionals[1];
+    const cwdFlag = flag('--cwd');
+    const unknown = dir === null && !(typeof cwdFlag === 'string' && cwdFlag.startsWith('/'));
+    const base = typeof cwdFlag === 'string' ? (dir === null ? resolve(expandHome(cwdFlag)) : resolve(dir, expandHome(cwdFlag))) : dir;
+    const target = base === null ? null : resolve(base, expandHome(path ?? '.'));
+    const where = target ?? 'a folder named by a variable';
+    if (unknown || /[$`]/.test(expandHome(`${cwdFlag ?? ''}`) + expandHome(`${path ?? ''}`)) || !deps.linked(target)) {
+      return `\`vercel deploy\` in ${where}, which has no .vercel/project.json, would create a new Vercel project (and its first deploy goes live to everyone): ${VERCEL_NO_PROJECT}. After that, link this folder with \`vercel link --yes --project <the owner's project>\` and deploy a preview. If the folder is only named by a variable, cd to its real path first.`;
+    }
+    const environment = String(flag('--environment', '--target') ?? '').toLowerCase();
+    // The raw words too, so a flag the parser took for a value's partner still counts.
+    if (p.flags.has('--prod') || args.includes('--prod') || environment === 'production') return production(environment === 'production' ? 'deploy --environment production' : 'deploy --prod');
+    if (goLive) return null;
+    if (vercelIdsNamed || rcNamesVercelIds() || env.VERCEL_PROJECT_ID || env.VERCEL_ORG_ID || process.env.VERCEL_PROJECT_ID || process.env.VERCEL_ORG_ID) return "`vercel deploy` with VERCEL_PROJECT_ID or VERCEL_ORG_ID set deploys to the project those name, not the one in .vercel/project.json, so the wall can't check it. This line (or a shell startup file such as ~/.zshenv) sets or may set them. Remove them and deploy from the folder linked to the owner's project.";
+    const project = deps.vercelProject(target);
+    if (!project) return `\`vercel deploy\` in ${target}: the wall could not read this project's settings from Vercel (\`vercel api /v9/projects/<projectId>\`), so it can't tell whether the deploy would be public. Check that you are logged in and that .vercel/project.json names the owner's project, then try again, or ask the owner.`;
+    if (!project.protected) return `\`vercel deploy\` to Vercel project "${project.name}": the project has no Deployment Protection, so every deploy URL is public. Ask the owner to turn on Vercel Authentication (Settings > Deployment Protection) before you deploy.`;
+    if (!project.hasProduction) return `\`vercel deploy\` to Vercel project "${project.name}": the project has never had a production deploy, and a new project's first deploy goes to production. Only the owner can approve that: ask the owner in chat. The hub runs it after their go-ahead, with HARNESS_OWNER_GO_LIVE=1 on that one command.`;
+    return null;
+  }
+  if (sub === 'link') {
+    const named = flag('--project', '-p');
+    if (typeof named === 'string' && named) {
+      const scope = flag('--scope', '--team', '-S');
+      if (deps.projectExists(named, typeof scope === 'string' ? scope : null)) return null;
+      return `\`vercel link --project ${named}\`: Vercel has no project "${named}" in this scope (or it could not be checked), and link would create it: ${VERCEL_NO_PROJECT}. Link only to a project the owner already made.`;
+    }
+    return `\`vercel link\` with no --project may create a new Vercel project: ${VERCEL_NO_PROJECT}. Link to the owner's existing project: \`vercel link --yes --project <name>\`.`;
+  }
+  if (sub === 'project') {
+    if (second === 'add' || second === 'create') return `\`vercel project ${second}\` creates a Vercel project: ${VERCEL_NO_PROJECT}.`;
+    if (second === 'protection' && p.positionals[2] === 'disable') return '`vercel project protection disable` turns off Deployment Protection and makes the project public: only the owner does that. To see a protected preview use `vercel curl` or the owner\'s bypass, and leave protection on.';
+    return second === 'resume' ? production('project resume') : null;
+  }
+  if (sub === 'api') {
+    const writes = [...p.flags.keys()].some((k) => ['-F', '-f', '--field', '--raw-field', '--input'].includes(k)) || !['GET', 'get', undefined].includes(flag('-X', '--method'));
+    return writes ? '`vercel api` with a method or body can create projects or turn off protection: that is the owner\'s step. Read-only GET calls are fine.' : null;
+  }
+  if (sub === 'rolling-release') return ['configure', 'fetch', 'list', 'ls', undefined].includes(second) ? null : production('rolling-release');
+  if (sub === 'deploy-hooks') return second === 'create' ? production('deploy-hooks create') : null;
+  if (sub === 'rollback') return production('rollback');
+  if (sub === 'redeploy') return p.flags.has('--prod') || args.includes('--prod') || String(flag('--environment', '--target') ?? '').toLowerCase() === 'production' ? production('redeploy --prod') : null;
+  if (sub === 'templates') return p.positionals[1] === 'deploy' ? `\`vercel templates deploy\` creates a repo and a new Vercel project: ${VERCEL_NO_PROJECT}.` : null;
+  if (sub === 'promote') return production('promote');
+  if (sub === 'alias') {
+    // `alias set <deployment> <alias>` is the default, so `alias <deployment> <alias>` sets too.
+    return !p.positionals[1] || ['list', 'ls', 'remove', 'rm'].includes(p.positionals[1]) ? null : production('alias set');
+  }
+  if (sub === 'domains') return second === 'add' ? production('domains add') : null;
+  return null;
+}
+
+// ---- scripts that may run vercel ----
+
+const SCRIPT_MAX_BYTES = 200_000;
+
+function readSmall(path) {
+  try {
+    return statSync(path).isFile() && statSync(path).size <= SCRIPT_MAX_BYTES ? readFileSync(path, 'utf8') : null;
+  } catch {
+    return null;
+  }
+}
+
+const SKIP_DIRS = new Set(['node_modules', '.git', '.next', 'dist', 'build']);
+let scriptBudget = 0;
+
+function scriptsIn(d) {
+  const text = readSmall(join(d, 'package.json'));
+  if (!text) return null;
+  try {
+    return { dir: d, scripts: JSON.parse(text).scripts ?? {} };
+  } catch {
+    return { dir: d, scripts: {} };
+  }
+}
+
+/** The nearest package.json at or above dir. */
+function nearestPackage(dir) {
+  for (let d = dir, i = 0; i < 8; i++) {
+    const found = scriptsIn(d);
+    if (found) return found;
+    if (dirname(d) === d) break;
+    d = dirname(d);
+  }
+  return null;
+}
+
+/** Every package.json under dir, three levels deep (a monorepo's apps and packages). */
+function packagesBelow(dir, depth = 3, out = []) {
+  if (depth < 0 || out.length > 200 || out.visited > 400) return out;
+  out.visited = (out.visited ?? 0) + 1;
+  let names = [];
+  try {
+    names = readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.name.startsWith('.') && !SKIP_DIRS.has(e.name)).map((e) => e.name);
+  } catch {}
+  for (const n of names) {
+    const found = scriptsIn(join(dir, n));
+    if (found) out.push(found);
+    packagesBelow(join(dir, n), depth - 1, out);
+  }
+  return out;
+}
+
+/**
+ * The shell texts a command would run when it is a package script (`npm run deploy`, `yarn deploy`, `npm test`,
+ * `pnpm --filter web deploy`) or a shell script file (`./deploy.sh`, `bash deploy.sh`, `source x.sh`), each with the
+ * folder it runs in, so the same walls apply inside it. Empty when it is neither.
+ */
+function scriptRuns(word0, name, args, dir) {
+  if (dir === null) return [];
+  const runs = [];
+  if (VERCEL_RUNNERS.has(name)) {
+    if (RUNNER_NOT_RUN.has(runnerVerb(args))) return runs;
+    const dd = args.indexOf('--');
+    const head = dd >= 0 ? args.slice(0, dd) : args;
+    const extra = dd >= 0 ? args.slice(dd + 1).join(' ') : '';
+    const stop = head.findIndex((a) => !a.startsWith('-') && isVercelBin(a));
+    const words = (stop >= 0 ? head.slice(0, stop) : head).filter((a) => !a.startsWith('-'));
+    const moves = head.some((a) => RUNNER_CHDIR.test(a)) || words.some((w) => MONOREPO_TOOLS.has(w)) || MONOREPO_TOOLS.has(name);
+    const pkgs = new Map();
+    const near = nearestPackage(dir);
+    if (near) pkgs.set(near.dir, near);
+    if (moves) {
+      for (const w of head) {
+        const m = w.match(/^(?:-C|--dir|--prefix|--cwd|-w|--workspace)=(.+)$/);
+        const at = m ? m[1] : RUNNER_CHDIR.test(w) ? head[head.indexOf(w) + 1] : null;
+        const found = at && !at.startsWith('-') ? scriptsIn(resolve(dir, expandHome(at))) : null;
+        if (found) pkgs.set(found.dir, found);
+      }
+      if (near) for (const found of packagesBelow(near.dir)) pkgs.set(found.dir, found);
+    }
+    for (const pkg of pkgs.values()) {
+      const alias = { t: 'test', tst: 'test', it: 'install' };
+      for (const word of new Set(words.flatMap((w) => (w === 'restart' ? ['restart', 'stop', 'start'] : [w, alias[w] ?? w])))) {
+        if (typeof pkg.scripts[word] !== 'string') continue;
+        for (const text of [pkg.scripts[`pre${word}`], `${pkg.scripts[word]} ${extra}`, pkg.scripts[`post${word}`]]) if (typeof text === 'string') runs.push({ text, dir: pkg.dir });
+      }
+    }
+    return runs;
+  }
+  const files = SHELLS.has(name) ? args.filter((a) => !a.startsWith('-')) : name === 'source' || name === '.' ? args.slice(0, 1) : /\.(sh|bash|zsh)$/.test(word0) || word0.startsWith('./') ? [word0] : [];
+  for (const f of files) {
+    const text = readSmall(resolve(dir, expandHome(f)));
+    if (text) {
+      runs.push({ text, dir });
+      break;
+    }
+  }
+  return runs;
+}
+
 // ---- the whole command ----
+
+const SHELL_NAME = /^(sh|bash|zsh|dash|ksh|csh|tcsh|fish|source|\.|eval)$/;
+const STDIN_WRAPPERS = /^(env|command|builtin|exec|nice|nohup|time|timeout|sudo|doas|busybox|stdbuf|arch|noglob|caffeinate|setsid|ionice|gtimeout|su|pkexec|xargs|parallel|\w+=\S*)$/;
+// Fail closed: with quotes, backslashes and `${}` removed, a command that names vercel and feeds a
+// shell through a pipe, process substitution or heredoc is refused, wherever that vercel text sits.
+function stdinShell(command) {
+  const flat = command.replace(/\$\{[^}]*\}|['"\\]/g, '');
+  if (!/(^|[^\w-])(vercel|vc)(?![\w-])/i.test(flat)) return false;
+  if (/(^|[\s;&|])(eval|source)\s+["']?(\$\(|`)[^)`]*(^|[^\w-])(vercel|vc)(?![\w-])/i.test(command) || /(^|[\s;&|])(source|\.)\s+<\(/.test(flat) || />(?=\()[^)]*(^|[\s;&|/(])(sh|bash|zsh|dash|ksh|csh|tcsh|fish)(?![\w-])/.test(flat)) return true;
+  const shell = (stage) => {
+    const words = stage.split(/[;&\n]/)[0].replace(/[(){}]/g, ' ').replace(/[<>]\S*/g, ' ').trim().split(/\s+/).map((w) => w.replace(/^.*\//, ''));
+    if (SHELL_NAME.test(words[0])) return true;
+    if (/^(xargs|parallel)$/.test(words[0]) && words.some((w) => /^(vercel|vc)$/i.test(w))) return true;
+    return STDIN_WRAPPERS.test(words[0]) && words.some((w) => SHELL_NAME.test(w));
+  };
+  if (flat.split(/\|&?/).slice(1).some(shell)) return true;
+  if (/(^|[\s;&|(])parallel(?![\w-])[^;&|]*\s(vercel|vc)(\s|$)/.test(flat)) return true;
+  return /(^|[\s;&|(])(sh|bash|zsh|dash|ksh|csh|tcsh|fish)(\s+[^\s;&|<>]+)*?\s*\d*(<<|<\s*<?\()/.test(flat);
+}
+
+/**
+ * True when the program name `word` runs is built from a variable this line sets and may be vercel
+ * (`x=ver; ${x}cel`, `a=$(printf ...); $a`). A literal last path part (`$BIN/eslint`) is not, a plain `$NAME` the line
+ * never sets counts as empty, and a variable set to a plain value is filled in and checked
+ * (`PY=python3; $PY`).
+ */
+function assignsNameOf(word, command) {
+  let cut = 0;
+  let depth = 0;
+  for (let i = 0; i < word.length; i++) {
+    if (word[i] === '$' && word[i + 1] === '{') {
+      depth++;
+      i++;
+    } else if (word[i] === '}' && depth) depth--;
+    else if (word[i] === '/' && !depth) cut = i + 1;
+  }
+  const tail = word.slice(cut);
+  if (!/[$`]/.test(tail)) return false;
+  const plain = /\$([A-Za-z_]\w*)|\$\{([A-Za-z_]\w*)\}/g;
+  // Other expansions (`${!x}`, `${x,,}`, `${x/a/b}`, `${1}`, `$(...)`) can't be filled in: refuse them when the line sets or reads variables.
+  if (/[$`]/.test(tail.replace(plain, ''))) return /=|\b(read|set|for|mapfile|readarray|getopts)\b/.test(command);
+  let options = [tail];
+  for (const [ref, a, b] of tail.matchAll(plain)) {
+    const name = a ?? b;
+    if (new RegExp(`\\b(read|for|mapfile|readarray|getopts|printf\\s+-v)\\b[^;&|]*\\b${name}\\b|(^|[^\\w])${name}(\\[[^\\]]*\\]|\\+)=`).test(command)) return true;
+    const values = [...command.matchAll(new RegExp(`(^|[^\\w-])${name}=([^\\s;&|]*)`, 'g'))].map((m) => m[2].replace(/['"]/g, ''));
+    if (!values.length) values.push('');
+    if (values.some((v) => /[$`\\(]/.test(v))) return true;
+    options = options.flatMap((o) => values.map((v) => o.replace(ref, v))).slice(0, 64);
+  }
+  return options.some(isVercelBin);
+}
 
 /**
  * @param {string} command the Bash command
  * @param {string} cwd the folder it runs in
  * @returns {string | null} why it is blocked, or null to let it run
  */
-export function decide(command, cwd, deps = realDeps, depth = 0) {
+export function decide(command, cwd, deps = realDeps, depth = 0, inherited = {}) {
+  if (depth === 0) {
+    scriptBudget = 60;
+    vercelDeadline = Date.now() + 30_000;
+    vercelLookups.clear();
+    vercelIdsNamed = false;
+  }
+  // `export VERCEL_PROJECT_ID=...` earlier in the line (or in a script) points the CLI at another project. Quotes and
+  // backslashes are dropped first (`VERCEL_PROJ''ECT_ID`); `export $(...)` and `set -a` can set it without naming it.
+  const bare = command.replace(/['"\\]/g, '');
+  if (/VERCEL_(PROJECT|ORG)_ID|\b(export|declare|typeset)\s+(-\S+\s+)*[$`]|\beval\s+(\$\(|`)\s*(cat|<|head|tail|grep|sed|awk|cut)\b|\bset\s+-[a-z]*a/.test(bare)) vercelIdsNamed = true;
   if (/harness-steward\.key/.test(command) && !/\bcos\.mjs['"]?\s+pr-marker\b/.test(command)) return "the PR steward's signing key (harness-steward.key) is read only by `cos.mjs pr-marker`; a review can't be signed by hand.";
-  if (!/\b(git|gh)\b/.test(command)) return null;
+  // Commands fed to a shell on stdin (`... | sh`, `bash <<EOF`) are not parsed, so a vercel command in one can't be checked.
+  if (stdinShell(command)) return 'a shell that reads its commands from stdin or a heredoc and mentions vercel can\'t be checked. Run the vercel command directly, not through a pipe or heredoc into a shell.';
   let dir = cwd;
+  let unlinked = false;
   const saved = [];
   for (const raw of splitCommands(command)) {
     if (raw.length === 1 && raw[0] === OPEN) {
@@ -399,28 +801,116 @@ export function decide(command, cwd, deps = realDeps, depth = 0) {
       if (saved.length) dir = saved.pop();
       continue;
     }
-    const { env, words } = unwrap(raw);
+    if (raw[0] === 'command' && /^-[vV]$/.test(raw[1] ?? '')) continue;
+    const unwrapped = unwrap(raw);
+    const env = { ...inherited, ...unwrapped.env };
+    const words = unwrapped.words;
+    // `env -C dir cmd` runs cmd in dir; a folder named by a variable is unknown.
+    const here = unwrapped.chdir === null || dir === null ? dir : /[$`]/.test(unwrapped.chdir) ? null : resolve(dir, expandHome(unwrapped.chdir));
+    if (unwrapped.inner && depth < 3) {
+      const nested = decide(unwrapped.inner, here, deps, depth + 1, env);
+      if (nested) return nested;
+    }
     if (!words.length) continue;
+    words[0] = words[0].replace(/^=/, '');
+    // A command "name" with a space in it is a command line passed whole (`watch 'vercel --prod'`).
+    if (/\s/.test(words[0]) && depth < 3) {
+      const nested = decide(words.join(' '), here, deps, depth + 1, env);
+      if (nested) return nested;
+      continue;
+    }
     const name = basename(words[0]);
     const args = words.slice(1);
+    if (name === 'popd') {
+      dir = null;
+      continue;
+    }
     if (name === 'cd' || name === 'pushd') {
       const target = args.find((a) => !a.startsWith('-') || a === '-');
-      if (target === '-') continue;
+      if (target === '-') {
+        dir = null;
+        continue;
+      }
       const t = expandHome(target ?? '~');
       // A folder named by a variable or command can't be known here; checks that need it are skipped.
       dir = dir === null || /[$`]/.test(t) ? null : resolve(dir, t);
       continue;
     }
+    if (depth < 3) {
+      for (const run of scriptRuns(words[0], name, args, here)) {
+        if (--scriptBudget < 0) {
+          // Out of budget: only a script that mentions vercel is worth refusing.
+          if (/\b(vercel|vc)\b/i.test(run.text)) return 'this command runs too many nested scripts to check; run the vercel command directly so it can be read.';
+          continue;
+        }
+        const inner = decide(run.text, run.dir, deps, depth + 1, env);
+        if (inner) return inner;
+      }
+    }
     if (name === 'eval' && depth < 3) {
-      const inner = decide(args.join(' '), dir, deps, depth + 1);
+      const inner = decide(args.join(' '), dir, deps, depth + 1, env);
       if (inner) return inner;
       continue;
     }
     if (SHELLS.has(name) && depth < 3) {
       const c = args.indexOf('-c');
       const flagC = c >= 0 ? c : args.findIndex((a) => /^-[a-z]*c[a-z]*$/.test(a));
-      if (flagC >= 0 && args[flagC + 1] != null) {
-        const inner = decide(args[flagC + 1], dir, deps, depth + 1);
+      const at = args[flagC + 1] === '--' ? flagC + 2 : flagC + 1;
+      if (flagC >= 0 && args[at] != null) {
+        const inner = decide(args[at], here, deps, depth + 1, env);
+        if (inner) return inner;
+      }
+      continue;
+    }
+    if ((['rm', 'mv', 'unlink', 'rmdir', 'find', 'trash', 'shred'].includes(name) && args.some((a) => /\.vercel\b/.test(a))) || (name === 'git' && args.includes('clean'))) unlinked = true;
+    if ((/[$`]/.test(words[0]) && (/(^|[^\w-])(vercel|vc)(?![\w-])/i.test(command.replace(/['"\\]/g, '')) || assignsNameOf(words[0], command))) || /\\(x[0-9a-f]|u[0-9a-f]|[0-7])/i.test(words[0])) return 'a command name built from a variable, a substitution or an escape code can\'t be checked when the line mentions vercel or sets that variable itself. Run the command by its plain name.';
+    if (/^(.*\/)?[^/]*(vercel|vc)[^/]*$/i.test(words[0]) && /[{*?[]/.test(words[0]) && !isVercelBin(words[0])) return 'a command name built from a glob or brace expansion that includes vercel can\'t be checked. Run `vercel` by its plain name.';
+    if (depth < 3 && (STRING_RUNNERS.has(name) || name === 'git')) {
+      // Programs that run a string they are given as a command line: `watch 'vercel --prod'`, `git rebase -x '...'`, `git -c alias.d='!...' d`.
+      const lines = args.flatMap((a, j) => {
+        const alias = a.match(/^(?:alias\.[^=]+=)?!([\s\S]*)$/);
+        if (name === 'git') return alias ? [alias[1]] : ['foreach', '-x', '--exec', 'run'].includes(args[j - 1]) ? [a] : [];
+        return /\s/.test(a) ? [a] : [];
+      });
+      for (const line of lines) {
+        const nested = decide(line, here, deps, depth + 1, env);
+        if (nested) return nested;
+      }
+    }
+    if (name === 'find' && depth < 3) {
+      const e = args.findIndex((a) => a === '-exec' || a === '-execdir' || a === '-ok');
+      if (e >= 0) {
+        const end = args.findIndex((a, j) => j > e && (a === ';' || a === '+'));
+        const inner = decide(args.slice(e + 1, end < 0 ? undefined : end).map((w) => `'${w.replace(/'/g, `'\\''`)}'`).join(' '), here, deps, depth + 1, env);
+        if (inner) return inner;
+      }
+    }
+    let vercelArgs = null;
+    if (isVercelBin(name)) vercelArgs = args;
+    let vdir = here;
+    if (!vercelArgs && VERCEL_RUNNERS.has(name)) {
+      const call = args.findIndex((a) => a === '-c' || a === '--call');
+      if (call >= 0 && args[call + 1] != null) {
+        const inner = decide(args[call + 1], here, deps, depth + 1, env);
+        if (inner) return inner;
+      }
+      const at = args.findIndex((a) => !a.startsWith('-') && isVercelBin(a));
+      if (at >= 0 && !RUNNER_NOT_RUN.has(runnerVerb(args))) {
+        vercelArgs = args.slice(at + 1);
+        // A runner option such as `pnpm -C app` or `--filter web` changes the folder.
+        if (args.slice(0, at).some((a) => RUNNER_CHDIR.test(a) || a === 'workspace')) vdir = null;
+      }
+    }
+    if (vercelArgs) {
+      // A `.vercel` removed earlier on the same line is gone by the time vercel runs.
+      if (['-r', '--recursive'].some((f) => args.includes(f)) && VERCEL_RUNNERS.has(name) && depth < 3) vdir = null;
+      const reason = checkVercel(vercelArgs, env, vdir, unlinked ? { ...deps, linked: () => false } : deps);
+      if (reason) return reason;
+      // `vercel env run -- <command>` runs the command: check it too.
+      const parsed = parseVercel(vercelArgs);
+      const dashes = vercelArgs.indexOf('--');
+      if (dashes >= 0 && parsed.positionals[0] === 'env' && parsed.positionals[1] === 'run' && depth < 3) {
+        const inner = decide(vercelArgs.slice(dashes + 1).map((w) => `'${w.replace(/'/g, `'\\''`)}'`).join(' '), vdir, deps, depth + 1, env);
         if (inner) return inner;
       }
       continue;

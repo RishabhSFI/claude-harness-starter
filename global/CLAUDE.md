@@ -90,6 +90,7 @@ to these.
   deploy, a push or merge into the default branch, publishing a package or
   post, and anything that emails or messages people. When unsure, treat it
   as public.
+  Workers never create Vercel projects; previews go only to the owner's, protected.
 - **Merges.** Owner: "build it, keep asking me for merges unless they're
   private." A merge needs the owner's yes, except what the PR steward merges
   when `pr-check` shows `auto-merge: pass - ELIGIBLE` (cos skill, Merges).

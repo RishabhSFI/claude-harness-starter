@@ -1,0 +1,41 @@
+name: test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.21.0
+      # The starter leak scan flags the local username and git user.name anywhere in shipped text, this file
+      # included. The runner's "runner" (and a git name like "ci") are ordinary words in the skills, so the tests
+      # run as a user with a random name made here.
+      - name: Make a test user
+        run: |
+          u="tu$RANDOM$RANDOM"
+          echo "TEST_USER=$u" >> "$GITHUB_ENV"
+          sudo useradd -m "$u"
+          sudo cp -a "$GITHUB_WORKSPACE" /srv/harness
+          sudo chown -R "$u" /srv/harness
+          cd /
+          sudo -u "$u" -H git config --global user.name "$u"
+          sudo -u "$u" -H git config --global user.email "$u@example.invalid"
+          sudo -u "$u" -H git config --global init.defaultBranch main
+      # The runner's home folder is closed to other users, so the tests run from a copy.
+      - name: Run the tests
+        working-directory: /srv/harness
+        run: sudo -u "$TEST_USER" -H env "PATH=$PATH" CI=true node --test test/*.test.mjs
