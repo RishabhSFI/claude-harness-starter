@@ -1,0 +1,155 @@
+{
+  "projects": [
+    {
+      "id": "lumen-ops",
+      "name": "Lumen Ops",
+      "what": "Made-up project for tests (Lumen Ops)",
+      "checkouts": [
+        "/work/Lumen-Ops"
+      ],
+      "aliases": [
+        "lumen"
+      ],
+      "keywords": [],
+      "public": {
+        "branches": [
+          "main"
+        ],
+        "remotes": [],
+        "notes": [
+          "vercel deploy --prod"
+        ]
+      },
+      "ops": {
+        "realData": "yes",
+        "live": "no"
+      }
+    },
+    {
+      "id": "orbit-pharma",
+      "name": "Orbit Pharma",
+      "what": "Made-up project for tests (Orbit Pharma)",
+      "checkouts": [
+        "/work/Orbit-Pharma"
+      ],
+      "aliases": [
+        "orbit"
+      ],
+      "keywords": [],
+      "public": {
+        "branches": [
+          "main"
+        ],
+        "remotes": [],
+        "notes": [
+          "vercel deploy --prod"
+        ]
+      },
+      "ops": {
+        "realData": "yes",
+        "live": "no"
+      }
+    },
+    {
+      "id": "harbor-fleet",
+      "name": "Harbor Fleet",
+      "what": "Made-up project for tests (Harbor Fleet)",
+      "checkouts": [
+        "/work/Harbor-Fleet"
+      ],
+      "aliases": [
+        "harbor"
+      ],
+      "keywords": [],
+      "public": {
+        "branches": [
+          "main"
+        ],
+        "remotes": [],
+        "notes": [
+          "vercel deploy --prod"
+        ]
+      },
+      "ops": {
+        "realData": "yes",
+        "live": "yes"
+      }
+    },
+    {
+      "id": "kite-tasks",
+      "name": "Kite Tasks",
+      "what": "Made-up project for tests (Kite Tasks)",
+      "checkouts": [
+        "/work/Kite-Tasks"
+      ],
+      "aliases": [
+        "kite"
+      ],
+      "keywords": [],
+      "public": {
+        "branches": [
+          "main"
+        ],
+        "remotes": [],
+        "notes": [
+          "vercel deploy --prod"
+        ]
+      },
+      "ops": {
+        "realData": "yes",
+        "live": "yes"
+      }
+    },
+    {
+      "id": "mesa-sales",
+      "name": "Mesa Sales",
+      "what": "Made-up project for tests (Mesa Sales)",
+      "checkouts": [
+        "/work/Mesa-Sales"
+      ],
+      "aliases": [
+        "mesa"
+      ],
+      "keywords": [],
+      "public": {
+        "branches": [
+          "main"
+        ],
+        "remotes": [],
+        "notes": [
+          "vercel deploy --prod"
+        ]
+      },
+      "ops": {
+        "realData": "yes",
+        "live": "ask-owner"
+      }
+    },
+    {
+      "id": "nova-hub",
+      "name": "Nova Hub",
+      "what": "Made-up project for tests (Nova Hub)",
+      "checkouts": [
+        "/work/Nova-Hub"
+      ],
+      "aliases": [
+        "nova"
+      ],
+      "keywords": [],
+      "public": {
+        "branches": [
+          "main"
+        ],
+        "remotes": [],
+        "notes": [
+          "vercel deploy --prod"
+        ]
+      },
+      "ops": {
+        "realData": "ask-owner",
+        "live": "ask-owner"
+      }
+    }
+  ],
+  "retired": []
+}

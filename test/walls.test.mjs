@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
@@ -8,7 +8,10 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = realpathSync(join(fileURLToPath(import.meta.url), '..', '..'));
 const HOOK = join(ROOT, 'walls.mjs');
-const { splitCommands } = await import(HOOK);
+const { splitCommands, decide, main, realDeps } = await import(HOOK);
+const { goLiveVerdict } = await import(join(ROOT, 'ready.mjs'));
+const { loadRegistry } = await import(join(ROOT, 'cos.mjs'));
+const { parseOps } = await import(join(ROOT, 'ops.mjs'));
 
 let tmp;
 let repo;
@@ -832,5 +835,122 @@ describe('spending', () => {
     allows('gh api --method GET /organizations/acme/settings/billing/budgets -f per_page=5');
     allows('gh api repos/acme/widgets/issues -f title=x');
     allows('HARNESS_OWNER_SPEND=1 gh api -X POST /organizations/acme/settings/billing/budgets -f x=1');
+  });
+});
+
+describe('go-live readiness', () => {
+  const registry = () => loadRegistry(join(ROOT, 'test', 'fixtures', 'go-live-registry.json'));
+  const fsNone = { exists: () => false, read: () => '' };
+  const world = (over = {}) => ({
+    ...realDeps,
+    linked: () => true,
+    vercelProject: () => ({ name: 'x', protected: true, hasProduction: false }),
+    goLiveReady: (folder, args) => goLiveVerdict(registry(), folder, fsNone, args),
+    ...over,
+  });
+  const lumen = () => registry().find((p) => p.id === 'lumen-ops').checkouts[0];
+  const GO = 'HARNESS_OWNER_GO_LIVE=1 vercel deploy --prod';
+
+  test('Lumen Ops (real data, not live) is blocked with the go-live flag until ready passes', () => {
+    const reason = decide(GO, lumen(), world());
+    assert.match(reason, /not ready/);
+    assert.match(reason, /1 backup: no backup recorded/);
+    assert.match(reason, /4 runbook: no runbook recorded/);
+    assert.match(reason, /cos\.mjs ready lumen-ops/);
+  });
+  test('without the flag the usual owner-go-ahead message still comes first', () => {
+    assert.match(decide('vercel deploy --prod', lumen(), world()), /Only the owner can approve that/);
+  });
+  test('the first deploy of a never-produced project and promote/alias are gated the same way', () => {
+    assert.match(decide('HARNESS_OWNER_GO_LIVE=1 vercel deploy', lumen(), world()), /not ready/);
+    assert.match(decide('HARNESS_OWNER_GO_LIVE=1 vercel promote https://x.vercel.app', lumen(), world()), /not ready/);
+    assert.match(decide('HARNESS_OWNER_GO_LIVE=1 vercel alias set a b', lumen(), world()), /not ready/);
+    assert.equal(decide('HARNESS_OWNER_GO_LIVE=1 vercel deploy', lumen(), world({ vercelProject: () => ({ name: 'x', protected: true, hasProduction: true }) })), null);
+  });
+  test('a --cwd or path argument naming the folder is the target', () => {
+    assert.match(decide(`HARNESS_OWNER_GO_LIVE=1 vercel deploy --prod --cwd ${lumen()}`, tmp, world()), /not ready/);
+  });
+  test('the flag goes through once ready passes', () => {
+    const ok = { project: { id: 'p', name: 'P' }, ok: true, lines: [] };
+    assert.equal(decide(GO, lumen(), world({ goLiveReady: () => ok })), null);
+  });
+  test('live and unknown projects are report only, and unmapped folders are unchanged', () => {
+    const projects = registry();
+    for (const id of ['harbor-fleet', 'kite-tasks', 'mesa-sales', 'nova-hub']) {
+      const folder = projects.find((p) => p.id === id).checkouts[0];
+      assert.equal(goLiveVerdict(projects, folder, fsNone), null, id);
+      assert.equal(decide(GO, folder, world()), null, id);
+    }
+    assert.equal(decide(GO, join(tmp, 'plain'), world()), null);
+  });
+  test('Orbit Pharma (real data, not live) is blocked too', () => {
+    const folder = registry().find((p) => p.id === 'orbit-pharma').checkouts[0];
+    assert.match(decide(GO, folder, world()), /Orbit Pharma/);
+  });
+  test('a failing registry lookup fails closed for the go-live segment', () => {
+    let out = '';
+    main(JSON.stringify({ tool_name: 'Bash', tool_input: { command: GO }, cwd: lumen() }), world({ goLiveReady: () => { throw new Error('boom'); } }), (s) => { out += s; });
+    assert.match(out, /registry could not be read, so the harness cannot tell whether this project is ready: fix projects\.json/);
+  });
+  test('the fail-closed message carries the real error on one line', () => {
+    const reason = decide(GO, lumen(), world({ goLiveReady: () => { throw new Error('Unexpected token } in JSON\n  at line 4'); } }));
+    assert.match(reason, /registry could not be read.*\(Unexpected token \} in JSON at line 4\)?/);
+    assert.ok(!reason.includes('\n'));
+    const viaError = decide(GO, lumen(), world({ goLiveReady: () => ({ error: 'x' }) }));
+    assert.match(viaError, /x/);
+  });
+  test('a failing registry never skips the other walls in the same command', () => {
+    const broken = world({ goLiveReady: () => { throw new Error('boom'); }, prCheck: () => ({ code: 1, out: 'FAIL: checks', error: undefined }) });
+    assert.match(decide(`HARNESS_OWNER_GO_LIVE=1 vercel --prod && gh pr merge 5 -R ${MINE}`, lumen(), broken), /registry could not be read/);
+    assert.match(decide(`gh pr merge 5 -R ${MINE} && HARNESS_OWNER_GO_LIVE=1 vercel --prod`, lumen(), broken), /gh pr merge`/);
+  });
+  describe('every go-live subcommand maps its folder (--cwd honored) or the project named in the arguments', () => {
+    const pharm = () => registry().find((p) => p.id === 'orbit-pharma').checkouts[0];
+    const passing = () => {
+      const list = registry().map((p) => (p.id === 'orbit-pharma' ? { ...p, ops: parseOps({ backup: { where: 'dump', lastRestoreTest: '2026-12-01' }, alerts: { errors: 'bot', uptime: 'check', testAlertReceivedOn: '2026-12-02' }, runbook: 'docs/runbook.md', live: 'no', realData: 'yes' }, 'x') } : p));
+      const rb = readFileSync(join(ROOT, 'templates', 'runbook.md'), 'utf8');
+      const fs = { exists: (f) => f === join(pharm(), 'docs/runbook.md'), read: () => rb };
+      return world({ goLiveReady: (folder, args) => goLiveVerdict(list, folder, fs, args) });
+    };
+    const cmds = ['promote https://x.vercel.app', 'alias set https://x.vercel.app a.example.com', 'domains add a.example.com', 'redeploy https://x.vercel.app --prod', 'rollback', 'rolling-release start', 'git connect https://github.com/a/b'];
+    for (const c of cmds) {
+      test(`vercel --cwd <orbit-pharma> ${c.split(' ')[0]}`, () => {
+        const cmd = `HARNESS_OWNER_GO_LIVE=1 vercel --cwd ${pharm()} ${c}`;
+        assert.match(decide(cmd, join(tmp, 'plain'), world()), /Orbit Pharma.*not ready/);
+        assert.equal(decide(cmd, join(tmp, 'plain'), passing()), null);
+      });
+    }
+    test('a deployment URL naming the project, from an unmapped folder, requires ready', () => {
+      const cmd = 'HARNESS_OWNER_GO_LIVE=1 vercel promote https://orbit-pharma-abc.vercel.app';
+      assert.match(decide(cmd, join(tmp, 'plain'), world()), /Orbit Pharma/);
+      assert.equal(decide(cmd, join(tmp, 'plain'), passing()), null);
+    });
+    test('an unmapped folder with an unrelated URL is unchanged, and so is a live project', () => {
+      assert.equal(decide('HARNESS_OWNER_GO_LIVE=1 vercel promote https://other-abc.vercel.app', join(tmp, 'plain'), world()), null);
+      const fleet = registry().find((p) => p.id === 'harbor-fleet').checkouts[0];
+      assert.equal(decide(`HARNESS_OWNER_GO_LIVE=1 vercel --cwd ${fleet} promote https://x.vercel.app`, join(tmp, 'plain'), world()), null);
+    });
+    test('a live project folder does not hide a not-live project named in the arguments', () => {
+      const fleet = registry().find((p) => p.id === 'harbor-fleet').checkouts[0];
+      for (const c of ['promote https://orbit-pharma-abc.vercel.app', 'domains add orbit-pharma.example.com orbit-pharma', 'project resume lumen-ops', 'alias set lumen-ops-abc.vercel.app ops.example.com']) {
+        const cmd = `HARNESS_OWNER_GO_LIVE=1 vercel --cwd ${fleet} ${c}`;
+        assert.match(decide(cmd, join(tmp, 'plain'), world()) ?? '', /live with real data/);
+      }
+    });
+    test('domains add and project resume name the project, so an unmapped folder still requires ready', () => {
+      for (const c of ['domains add orbit-pharma.example.com orbit-pharma', 'project resume orbit-pharma']) {
+        const cmd = `HARNESS_OWNER_GO_LIVE=1 vercel ${c}`;
+        assert.match(decide(cmd, join(tmp, 'plain'), world()), /Orbit Pharma.*not ready/, c);
+        assert.equal(decide(cmd, join(tmp, 'plain'), passing()), null, c);
+      }
+    });
+    test('documented gap: a go-live command naming no project from an unmapped folder is not checked', () => {
+      for (const c of ['promote dpl_abc', 'rollback', 'domains add a.example.com']) {
+        assert.equal(decide(`HARNESS_OWNER_GO_LIVE=1 vercel ${c}`, join(tmp, 'plain'), world()), null, c);
+      }
+    });
+    test('a differently cased path maps to the project (macOS disks ignore case)', { skip: process.platform !== 'darwin' }, () => {
+      assert.match(decide(GO, pharm().toLowerCase(), world()), /Orbit Pharma/);
+    });
   });
 });

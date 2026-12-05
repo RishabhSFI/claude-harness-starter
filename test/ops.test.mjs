@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { ALERT, ASK, CAP, CARD, LIVE, costFlags, parseOps } from '../ops.mjs';
+import { ALERT, ASK, CAP, CARD, LIVE, REAL_DATA, costFlags, parseOps } from '../ops.mjs';
 
 const ROOT = join(fileURLToPath(import.meta.url), '..', '..');
 const W = 'x: projects[0]';
@@ -18,7 +18,7 @@ describe('parseOps', () => {
   test('an empty block normalizes to unknowns, never to guesses', () => {
     assert.deepEqual(parseOps({}, W), {
       dataKinds: [], countries: [], hostingRegion: null, paidServices: [],
-      backup: { where: null, lastRestoreTest: null }, alerts: { errors: null, uptime: null }, runbook: null, live: ASK,
+      backup: { where: null, lastRestoreTest: null }, alerts: { errors: null, uptime: null, testAlertReceivedOn: null }, runbook: null, live: ASK, realData: ASK,
     });
   });
   test('a service with only a name is all ask-owner', () => {
@@ -30,7 +30,7 @@ describe('parseOps', () => {
       'x', [], { paidServices: 'x' }, { paidServices: [1] }, { paidServices: [{}] },
       { paidServices: [{ service: 'a', card: 'maybe' }] }, { paidServices: [{ service: 'a', cap: 'soft' }] },
       { paidServices: [{ service: 'a', alert: true }] }, { paidServices: [{ service: 'a', plan: 5 }] },
-      { live: 'sometimes' }, { countries: 'US' }, { dataKinds: [1] }, { backup: 'nightly' }, { alerts: [] },
+      { live: 'sometimes' }, { realData: 'maybe' }, { realData: true }, { countries: 'US' }, { dataKinds: [1] }, { backup: 'nightly' }, { alerts: [] },
     ]) assert.throws(() => parseOps(bad, W), /x: projects\[0\]: /, JSON.stringify(bad));
   });
   test('a bad ops block fails loadRegistry with the project named', async () => {
@@ -43,6 +43,18 @@ describe('parseOps', () => {
     assert.throws(() => loadRegistry(file), /projects\[0\].*ops\.live/);
     writeFileSync(file, JSON.stringify({ projects: [{ id: 'a', name: 'A', checkouts: [] }] }));
     assert.equal(loadRegistry(file)[0].ops, null);
+  });
+});
+
+describe('realData and testAlertReceivedOn', () => {
+  test('realData accepts yes, no and ask-owner, and defaults to ask-owner', () => {
+    assert.deepEqual(REAL_DATA, ['yes', 'no', ASK]);
+    for (const v of REAL_DATA) assert.equal(parseOps({ realData: v }, W).realData, v);
+    assert.equal(parseOps({}, W).realData, ASK);
+  });
+  test('testAlertReceivedOn is kept as written, or null', () => {
+    assert.equal(parseOps({ alerts: { testAlertReceivedOn: ' 2026-12-02 ' } }, W).alerts.testAlertReceivedOn, '2026-12-02');
+    assert.equal(parseOps({ alerts: { testAlertReceivedOn: 5 } }, W).alerts.testAlertReceivedOn, null);
   });
 });
 

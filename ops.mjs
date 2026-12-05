@@ -7,6 +7,7 @@ export const CARD = ['yes', 'no', ASK];
 export const CAP = ['hard', 'alert-only', 'none', ASK];
 export const ALERT = ['yes', 'no', ASK];
 export const LIVE = ['yes', 'no', ASK];
+export const REAL_DATA = ['yes', 'no', ASK];
 
 const strOrNull = (v) => (typeof v === 'string' && v.trim() ? v.trim() : null);
 
@@ -42,7 +43,7 @@ function parseService(s, where, i) {
 /**
  * @param {unknown} raw the project's `ops` value from projects.json
  * @param {string} where "<file>: projects[i]", for error messages
- * @returns {null | {dataKinds: string[], countries: string[], hostingRegion: string | null, paidServices: object[], backup: {where: string | null, lastRestoreTest: string | null}, alerts: {errors: string | null, uptime: string | null}, runbook: string | null, live: string}}
+ * @returns {null | {dataKinds: string[], countries: string[], hostingRegion: string | null, paidServices: object[], backup: {where: string | null, lastRestoreTest: string | null}, alerts: {errors: string | null, uptime: string | null, testAlertReceivedOn: string | null}, runbook: string | null, live: string, realData: string}}
  */
 export function parseOps(raw, where) {
   if (raw === undefined || raw === null) return null;
@@ -57,9 +58,10 @@ export function parseOps(raw, where) {
     hostingRegion: strOrNull(raw.hostingRegion),
     paidServices: (raw.paidServices ?? []).map((s, i) => parseService(s, where, i)),
     backup: { where: strOrNull(raw.backup?.where), lastRestoreTest: strOrNull(raw.backup?.lastRestoreTest) },
-    alerts: { errors: strOrNull(raw.alerts?.errors), uptime: strOrNull(raw.alerts?.uptime) },
+    alerts: { errors: strOrNull(raw.alerts?.errors), uptime: strOrNull(raw.alerts?.uptime), testAlertReceivedOn: strOrNull(raw.alerts?.testAlertReceivedOn) },
     runbook: strOrNull(raw.runbook),
     live: oneOf(raw.live, LIVE, where, 'ops.live'),
+    realData: oneOf(raw.realData, REAL_DATA, where, 'ops.realData'),
   };
 }
 

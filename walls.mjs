@@ -5,7 +5,8 @@
 //   3. `gh pr merge` runs only when `cos.mjs pr-check` passes: checks green, a named reviewer (Opus for risky
 //      diffs), Asked vs delivered with a scope pass, a Security audit line, and no open owner questions on a public base.
 //   4. `vercel` never creates a project (the owner does) and never goes to production without the owner's go-ahead
-//      (HARNESS_OWNER_GO_LIVE=1 on that one command, set by the hub after the owner says yes in chat).
+//      (HARNESS_OWNER_GO_LIVE=1 on that one command, set by the hub after the owner says yes in chat). For a real-data
+//      project that is not live yet, the flag is accepted only when `cos.mjs ready <project>` passes; live projects are report only.
 //   5. Commands that upgrade a plan, add billing or create a paid resource on a service the projects use (vercel, GitHub
 //      billing) need HARNESS_OWNER_SPEND=1 on that one command, set by the hub after the owner says yes in chat.
 // Any error of its own lets the command through (exit 0, no output), so a bug here never blocks all Bash.
@@ -14,8 +15,20 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { goLiveBlockMessage, goLiveVerdict } from './ready.mjs';
 
 const HARNESS = dirname(fileURLToPath(import.meta.url));
+
+// cos.mjs is loaded inside try/catch so a failure there can only break the go-live check (which then fails closed), never every wall.
+let loadRegistry = null;
+let registryLoadError = null;
+try {
+  ({ loadRegistry } = await import('./cos.mjs'));
+} catch (e) {
+  registryLoadError = e;
+}
+const registryError = (e) => `${REGISTRY_UNREADABLE} (${String(e?.message ?? e).replace(/\s+/g, ' ').trim().slice(0, 200)})`;
+const REGISTRY_UNREADABLE = 'the registry could not be read, so the harness cannot tell whether this project is ready: fix projects.json';
 
 export const OPEN = '(';
 export const CLOSE = ')';
@@ -320,6 +333,15 @@ export const realDeps = {
     const r = spawnSync(process.execPath, [join(HARNESS, 'cos.mjs'), 'pr-check', ref], { encoding: 'utf8', timeout: 60_000 });
     return { code: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}`, error: r.error?.message };
   },
+  // null when no go-live rule applies, else {project, ok, lines} from `cos.mjs ready`'s own logic, or {error} when the registry can't be read.
+  goLiveReady: (folder, args) => {
+    try {
+      if (!loadRegistry) throw registryLoadError ?? new Error('registry loader missing');
+      return goLiveVerdict(loadRegistry(join(HARNESS, 'projects.json')), folder, undefined, args);
+    } catch (e) {
+      return { error: registryError(e) };
+    }
+  },
 };
 
 // Every value Vercel documents for Deployment Protection covers preview URLs. Anything else counts as unprotected.
@@ -555,7 +577,21 @@ function checkVercel(args, env, dir, deps) {
   const sub = implicit ? 'deploy' : (VERCEL_ALIAS[first] ?? first);
   const second = p.positionals[implicit ? 99 : 1];
   const goLive = env.HARNESS_OWNER_GO_LIVE === '1';
-  const production = (why) => (goLive ? null : `\`vercel ${why}\` puts a site on the public internet. Only the owner can approve that: ask the owner in chat. The hub runs it after their go-ahead, with HARNESS_OWNER_GO_LIVE=1 on that one command. A worker deploys a preview (no --prod) to a project the owner already made.`);
+  // The flag is the owner's yes. For a real-data project that is not live yet it also needs `ready` to pass. Other projects are report only.
+  const cwdFlag = flag('--cwd');
+  const cwdBase = typeof cwdFlag === 'string' ? (dir === null ? (cwdFlag.startsWith('/') || cwdFlag.startsWith('~') ? resolve(expandHome(cwdFlag)) : null) : resolve(dir, expandHome(cwdFlag))) : dir;
+  const readyGate = (folder, why, named = null) => {
+    let v;
+    try {
+      v = folder || named ? deps.goLiveReady?.(folder, named) : null;
+    } catch (e) {
+      v = { error: registryError(e) };
+    }
+    if (v?.error) return `${why} was stopped: ${v.error}.`;
+    return v && !v.ok ? goLiveBlockMessage(v, why) : null;
+  };
+  // The folder is the one the command runs in (--cwd honored). Every go-live command's arguments are scanned too: a deployment URL, domain or project name can name the project.
+  const production = (why, folder = cwdBase) => (goLive ? readyGate(folder, `\`vercel ${why}\``, args) : `\`vercel ${why}\` puts a site on the public internet. Only the owner can approve that: ask the owner in chat. The hub runs it after their go-ahead, with HARNESS_OWNER_GO_LIVE=1 on that one command. A worker deploys a preview (no --prod) to a project the owner already made.`);
 
   const made = [...VERCEL_CREATES].find((f) => p.flags.has(f));
   if (made) return `\`vercel ... ${made}\` creates a Vercel project: ${VERCEL_NO_PROJECT}. Deploy a preview to a project the owner already made and linked.`;
@@ -579,8 +615,8 @@ function checkVercel(args, env, dir, deps) {
     }
     const environment = String(flag('--environment', '--target') ?? '').toLowerCase();
     // The raw words too, so a flag the parser took for a value's partner still counts.
-    if (p.flags.has('--prod') || args.includes('--prod') || environment === 'production') return production(environment === 'production' ? 'deploy --environment production' : 'deploy --prod');
-    if (goLive) return null;
+    if (p.flags.has('--prod') || args.includes('--prod') || environment === 'production') return production(environment === 'production' ? 'deploy --environment production' : 'deploy --prod', target);
+    if (goLive) return deps.vercelProject(target)?.hasProduction ? null : readyGate(target, '`vercel deploy` (the first deploy of a project goes to production)');
     if (vercelIdsNamed || rcNamesVercelIds() || env.VERCEL_PROJECT_ID || env.VERCEL_ORG_ID || process.env.VERCEL_PROJECT_ID || process.env.VERCEL_ORG_ID) return "`vercel deploy` with VERCEL_PROJECT_ID or VERCEL_ORG_ID set deploys to the project those name, not the one in .vercel/project.json, so the wall can't check it. This line (or a shell startup file such as ~/.zshenv) sets or may set them. Remove them and deploy from the folder linked to the owner's project.";
     const project = deps.vercelProject(target);
     if (!project) return `\`vercel deploy\` in ${target}: the wall could not read this project's settings from Vercel (\`vercel api /v9/projects/<projectId>\`), so it can't tell whether the deploy would be public. Check that you are logged in and that .vercel/project.json names the owner's project, then try again, or ask the owner.`;

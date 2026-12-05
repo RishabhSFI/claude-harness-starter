@@ -13,6 +13,7 @@ import { runAutoMerge, runMarker, runSweep } from './pr-sweep.mjs';
 import { sizeWarning } from './size-guard.mjs';
 import { baseRefOf, hasOpenWork, inspectWorktree, linkedWorktrees, removeWorktree, staleReason } from './worktrees.mjs';
 import { costFlags, parseOps } from './ops.mjs';
+import { findProject, readyLines, readyOk, renderReady } from './ready.mjs';
 import { attachSecretsToStatus, parseSecrets, resolveSecrets, renderSecrets, secretsJson, writeSecretsPage } from './secrets.mjs';
 
 const SELF_DIR = dirname(fileURLToPath(import.meta.url));
@@ -921,6 +922,18 @@ function cmdAdd(flags, positional, registryFile) {
   console.log(`Next: fill in "public" for ${slug} in ${tilde(registryFile)}: the branches, remotes and notes (deploy commands, emails) that make it public. The Chief of Staff merges and deploys anything not listed there on its own.`);
 }
 
+function cmdReady(projects, _flags, positional) {
+  const { project, error } = findProject(projects, positional[0]);
+  if (!project) {
+    console.error(`cos: ${error}`);
+    process.exitCode = 2;
+    return;
+  }
+  const lines = readyLines(project);
+  console.log(renderReady(project, lines));
+  process.exitCode = readyOk(lines) ? 0 : 1;
+}
+
 function cmdRoute(projects, flags, positional, registryFile) {
   const text = positional.join(' ');
   const scores = scoreProjects(projects, text);
@@ -1188,9 +1201,9 @@ function main() {
     return;
   }
 
-  const commands = { status: cmdStatus, worktrees: cmdWorktrees, route: cmdRoute, secrets: cmdSecrets, paused: cmdPaused, ff: cmdFf };
+  const commands = { status: cmdStatus, worktrees: cmdWorktrees, route: cmdRoute, ready: cmdReady, secrets: cmdSecrets, paused: cmdPaused, ff: cmdFf };
   if (!commands[command]) {
-    console.error('usage: cos.mjs status [--json] [--no-gh] [--cached-secrets] [--full] | worktrees [--json] [--remove] | usage [--hours 48] [--growth 80000 | --cap <tokens>] [--projects-dir <dir>] [--reads] | new <slug> --what "..." | add <folder> | secrets [--json | --write-page] | retire <id> | route "<text>" [--json] | ff <folder> <sync-branch> <target-branch> [--json] | pr-check <owner/repo#N | N> [-R repo] | pr-sweep [--json] [--project <id>] | pr-marker review|steward ... | pr-automerge <owner/repo#N> [--dry-run] | stop-rule --all <pct> --fable <pct> [--five-hour <pct>] [--now <ISO time>] [--workers N] | rate --start-all A --start-fable B --now-all C --now-fable D --worker-hours H | cap --working N [--want W] | worker-model <role> | learned | paused [--json] [--due] [--mark <sessionId> [--paused-at <iso>]] | hook | init | update [--check] [--adopt] [--from <url>] | publish-starter [--to <url>] [--dry-run] | publish-codex-starter [--to <url>] [--dry-run]   (--registry <path>)');
+    console.error('usage: cos.mjs status [--json] [--no-gh] [--cached-secrets] [--full] | worktrees [--json] [--remove] | usage [--hours 48] [--growth 80000 | --cap <tokens>] [--projects-dir <dir>] [--reads] | new <slug> --what "..." | add <folder> | ready <project id or alias> | secrets [--json | --write-page] | retire <id> | route "<text>" [--json] | ff <folder> <sync-branch> <target-branch> [--json] | pr-check <owner/repo#N | N> [-R repo] | pr-sweep [--json] [--project <id>] | pr-marker review|steward ... | pr-automerge <owner/repo#N> [--dry-run] | stop-rule --all <pct> --fable <pct> [--five-hour <pct>] [--now <ISO time>] [--workers N] | rate --start-all A --start-fable B --now-all C --now-fable D --worker-hours H | cap --working N [--want W] | worker-model <role> | learned | paused [--json] [--due] [--mark <sessionId> [--paused-at <iso>]] | hook | init | update [--check] [--adopt] [--from <url>] | publish-starter [--to <url>] [--dry-run] | publish-codex-starter [--to <url>] [--dry-run]   (--registry <path>)');
     process.exitCode = 2;
     return;
   }
