@@ -12,6 +12,7 @@ import { runTool } from './cos-tools.mjs';
 import { runAutoMerge, runMarker, runSweep } from './pr-sweep.mjs';
 import { sizeWarning } from './size-guard.mjs';
 import { baseRefOf, hasOpenWork, inspectWorktree, linkedWorktrees, removeWorktree, staleReason } from './worktrees.mjs';
+import { costFlags, parseOps } from './ops.mjs';
 import { attachSecretsToStatus, parseSecrets, resolveSecrets, renderSecrets, secretsJson, writeSecretsPage } from './secrets.mjs';
 
 const SELF_DIR = dirname(fileURLToPath(import.meta.url));
@@ -81,6 +82,7 @@ function parseProject(p, where) {
     repos: Array.isArray(p.repos) ? p.repos.map(String) : [],
     site: typeof p.site === 'string' ? p.site : null,
     secrets: parseSecrets(p.secrets, where),
+    ops: parseOps(p.ops, where),
   };
 }
 
@@ -477,6 +479,7 @@ function prSection(report, classification, heading) {
 export function renderStatus(report, notices = [], { full = false } = {}) {
   const needs = [
     ...notices.map((n) => `- ${n}`),
+    ...report.filter((p) => p.costFlags?.length).map((p) => `- **${p.name}** spend: ${p.costFlags.join('; ')}`),
     ...report.flatMap((p) =>
       p.checkouts.flatMap((c) =>
         c.attention.map((a) => `- **${p.name}**${p.checkouts.length > 1 ? ` (${basename(c.path)})` : ''}: ${a.message}`),
@@ -573,6 +576,7 @@ function cmdStatus(projects, flags, _positional, registryFile) {
   }
   const report = gatherStatus(projects, { useGh: !flags['no-gh'], fakePrs: flags['fake-prs'], fakeMerged: flags['fake-merged'] });
   attachSecretsToStatus(report, projects, { online: !flags['no-gh'], cached: flags['cached-secrets'] === true, gh: GH, cacheFile: secretsCacheFor(registryFile) });
+  for (const entry of report) entry.costFlags = costFlags(projects.find((p) => p.id === entry.id));
   const fakeUptime = process.env.COS_UPTIME_SEC;
   const uptimeSec = Number(fakeUptime ?? osUptime());
   const machine = { uptimeDays: Math.floor(uptimeSec / 86_400), warning: uptimeWarningOn(fakeUptime === undefined ? process.platform : 'darwin', uptimeSec) };

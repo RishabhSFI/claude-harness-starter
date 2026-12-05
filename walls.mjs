@@ -6,6 +6,8 @@
 //      diffs), Asked vs delivered with a scope pass, a Security audit line, and no open owner questions on a public base.
 //   4. `vercel` never creates a project (the owner does) and never goes to production without the owner's go-ahead
 //      (HARNESS_OWNER_GO_LIVE=1 on that one command, set by the hub after the owner says yes in chat).
+//   5. Commands that upgrade a plan, add billing or create a paid resource on a service the projects use (vercel, GitHub
+//      billing) need HARNESS_OWNER_SPEND=1 on that one command, set by the hub after the owner says yes in chat.
 // Any error of its own lets the command through (exit 0, no output), so a bug here never blocks all Bash.
 import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
@@ -418,6 +420,8 @@ function takeRepoFlag(args) {
 
 /** @returns {string | null} a reason to block, or null */
 function checkGh(all, env, cwd, deps) {
+  const spend = ghSpend(takeRepoFlag(all).rest, env);
+  if (spend) return spend;
   const { repo: flagged, rest: args } = takeRepoFlag(all);
   const group = args[0];
   if (group !== 'pr' && group !== 'repo') return null;
@@ -496,8 +500,8 @@ function checkAutoMerge(rest, ref, r, out) {
 
 // Options that take a value, so the value is not mistaken for the subcommand or the path.
 const VERCEL_VALUE = new Set(['--cwd', '-A', '--local-config', '-Q', '--global-config', '-t', '--token', '-S', '--scope', '--team', '-T', '-e', '--env', '-b', '--build-env', '-m', '--meta', '--target', '--environment', '--regions', '-n', '--name', '-p', '--project', '--archive', '--delete-project-after', '-X', '--method', '-F', '-f', '--field', '--raw-field', '--input', '-H', '--header']);
-const VERCEL_SUBCOMMANDS = new Set(['deploy', 'bisect', 'build', 'ci', 'curl', 'dev', 'httpstat', 'init', 'inspect', 'list', 'ls', 'promote', 'redeploy', 'remove', 'rm', 'rollback', 'rolling-release', 'templates', 'cache', 'deploy-hooks', 'env', 'environments', 'flags', 'git', 'link', 'microfrontends', 'open', 'project', 'projects', 'pull', 'alias', 'aliases', 'certs', 'cert', 'dns', 'domains', 'domain', 'redirects', 'routes', 'ai-gateway', 'blob', 'crons', 'daemons', 'global-config', 'sandbox', 'schedules', 'storage', 'vcr', 'activity', 'agent-runs', 'alerts', 'comments', 'drains', 'firewall', 'health', 'kms', 'logs', 'metrics', 'monitors', 'security', 'traces', 'webhooks', 'billing', 'buy', 'login', 'logout', 'organizations', 'pricing', 'signup', 'switch', 'teams', 'team', 'telemetry', 'whoami', 'help', 'upgrade', 'install', 'integration', 'mcp', 'secrets', 'agent', 'api', 'changelog', 'connect', 'docs', 'doctor', 'dr', 'feedback', 'kb', 'setup', 'skills', 'tokens', 'token-pass', 'tokenpass', 'version', 'versions', 'ln', 'log', 'develop', 'i', 'ir', 'integration-resource', 'mf', 'rr', 'cron', 'daemon', 'drain', 'deploy-hook', 'edge-config', 'status-page', 'redirect', 'webhook', 'environment', 'target', 'targets']);
-const VERCEL_ALIAS = { ln: 'link', rr: 'rolling-release', develop: 'dev', 'deploy-hook': 'deploy-hooks', domain: 'domains', aliases: 'alias', projects: 'project' };
+const VERCEL_SUBCOMMANDS = new Set(['deploy', 'bisect', 'build', 'ci', 'curl', 'dev', 'httpstat', 'init', 'inspect', 'list', 'ls', 'promote', 'redeploy', 'remove', 'rm', 'rollback', 'rolling-release', 'templates', 'cache', 'deploy-hooks', 'env', 'environments', 'flags', 'git', 'link', 'microfrontends', 'open', 'project', 'projects', 'pull', 'alias', 'aliases', 'certs', 'cert', 'dns', 'domains', 'domain', 'redirects', 'routes', 'ai-gateway', 'blob', 'crons', 'daemons', 'global-config', 'sandbox', 'schedules', 'storage', 'vcr', 'activity', 'agent-runs', 'alerts', 'comments', 'drains', 'firewall', 'health', 'kms', 'logs', 'metrics', 'monitors', 'security', 'traces', 'webhooks', 'billing', 'buy', 'login', 'logout', 'organizations', 'organization', 'pricing', 'signup', 'switch', 'teams', 'team', 'telemetry', 'whoami', 'help', 'upgrade', 'install', 'integration', 'mcp', 'secrets', 'agent', 'api', 'changelog', 'connect', 'docs', 'doctor', 'dr', 'feedback', 'kb', 'setup', 'skills', 'tokens', 'token-pass', 'tokenpass', 'version', 'versions', 'ln', 'log', 'develop', 'i', 'ir', 'integration-resource', 'mf', 'rr', 'cron', 'daemon', 'drain', 'deploy-hook', 'edge-config', 'status-page', 'redirect', 'webhook', 'environment', 'target', 'targets']);
+const VERCEL_ALIAS = { ln: 'link', rr: 'rolling-release', develop: 'dev', 'deploy-hook': 'deploy-hooks', domain: 'domains', aliases: 'alias', projects: 'project', team: 'teams', organization: 'organizations', ir: 'integration-resource' };
 // Flags whose only job is to make a project.
 const VERCEL_CREATES = new Set(['--create-if-missing', '--temporary', '--delete-project-after']);
 const VERCEL_RUNNERS = new Set(['npx', 'bunx', 'pnpx', 'pnpm', 'yarn', 'npm', 'bun', 'npm-run-all', 'run-s', 'run-p', 'turbo', 'nx', 'lerna']);
@@ -614,6 +618,65 @@ function checkVercel(args, env, dir, deps) {
   }
   if (sub === 'domains') return second === 'add' ? production('domains add') : null;
   return null;
+}
+
+// ---- spending ----
+
+const SPEND_RULE = 'The owner wants $0 beyond their subscription and no card on file, so only the owner can approve this: ask the owner in chat. The hub runs it after their go-ahead, with HARNESS_OWNER_SPEND=1 on that one command.';
+
+/** `vercel` subcommands (checked against `vercel <cmd> --help`, CLI 65) that buy, upgrade or create something billed. */
+function vercelSpend(p, sub, second, third) {
+  const spends = {
+    buy: () => 'buy',
+    teams: () => (second === 'create' ? 'teams create' : null),
+    organizations: () => (second === 'teams' && ['create', 'add'].includes(third) ? `organizations teams ${third}` : null),
+    storage: () => (second === 'create' ? 'storage create' : null),
+    blob: () => (second === 'create-store' ? 'blob create-store' : null),
+    integration: () => (['add', 'update', 'accept-terms'].includes(second) ? `integration ${second}` : second === 'resource' && third === 'create-threshold' ? 'integration resource create-threshold' : null),
+    'integration-resource': () => (second === 'create-threshold' ? 'integration-resource create-threshold' : null),
+    billing: () => (second === 'budgets' && ['set', 'remove'].includes(third) ? `billing budgets ${third}` : null),
+    'ai-gateway': () => (second === 'budgets' && ['set', 'remove'].includes(third) ? `ai-gateway budgets ${third}` : null),
+    install: () => 'install',
+    i: () => 'install',
+    domains: () => (['buy', 'transfer-in', 'renew'].includes(second) || (second === 'auto-renew' && third === 'enable') ? `domains ${second}${second === 'auto-renew' ? ' enable' : ''}` : null),
+    // Upgrade only on an explicit `enable`; speed-insights upgrades by default, so only `disable` / `--disable` skips it.
+    project: () => {
+      if (['observability', 'priority'].includes(second)) return third === 'enable' ? `project ${second} enable` : null;
+      if (second === 'speed-insights') return third === 'disable' || p.flags.has('--disable') ? null : 'project speed-insights';
+      return null;
+    },
+  };
+  if (p.help) return null;
+  return spends[sub]?.() ?? null;
+}
+
+/** @returns {string | null} a reason to block this `gh ...` call as a billing write, or null */
+function ghSpend(args, env) {
+  if (env.HARNESS_OWNER_SPEND === '1') return null;
+  if (args[0] !== 'api') return null;
+  const rest = args.slice(1);
+  const valued = new Set(['-X', '--method', '-H', '--header', '-f', '--raw-field', '-F', '--field', '--input', '-q', '--jq', '-t', '--template', '-p', '--preview', '--hostname', '--cache']);
+  const FIELD = new Set(['-f', '--raw-field', '-F', '--field', '--input']);
+  let endpoint = null;
+  let method = null;
+  let body = false;
+  for (let j = 0; j < rest.length; j++) {
+    const a = rest[j];
+    const eq = a.indexOf('=');
+    const key = a.startsWith('--') && eq > 0 ? a.slice(0, eq) : a;
+    if (['-X', '--method'].includes(key)) method = eq > 0 && a.startsWith('--') ? a.slice(eq + 1) : (rest[++j] ?? '');
+    else if (/^-X./.test(a)) method = a.slice(2);
+    else if (FIELD.has(key)) {
+      body = true;
+      if (!(a.startsWith('--') && eq > 0)) j++;
+    } else if (valued.has(key)) {
+      if (!(a.startsWith('--') && eq > 0)) j++;
+    } else if (!a.startsWith('-') && endpoint === null) endpoint = a;
+  }
+  if (!endpoint || !/\/settings\/billing/i.test(endpoint)) return null;
+  const verb = (method ?? (body ? 'POST' : 'GET')).toUpperCase();
+  if (verb === 'GET') return null;
+  return `\`gh api ${verb} ${endpoint}\` changes GitHub billing settings (spending limits and budgets). ${SPEND_RULE}`;
 }
 
 // ---- scripts that may run vercel ----
@@ -904,6 +967,12 @@ export function decide(command, cwd, deps = realDeps, depth = 0, inherited = {})
     if (vercelArgs) {
       // A `.vercel` removed earlier on the same line is gone by the time vercel runs.
       if (['-r', '--recursive'].some((f) => args.includes(f)) && VERCEL_RUNNERS.has(name) && depth < 3) vdir = null;
+      const sp = parseVercel(vercelArgs);
+      const spFirst = sp.positionals[0];
+      const spSub = VERCEL_ALIAS[spFirst] ?? spFirst;
+      const spend = env.HARNESS_OWNER_SPEND === '1' ? null : vercelSpend(sp, spSub, sp.positionals[1], sp.positionals[2]);
+      if (spend && /budgets/.test(spend)) return `\`vercel ${spend}\` changes a budget, which is the owner's Spend Management cap. Removing or raising it is not a worker's step: the owner or the hub does it. ${SPEND_RULE}`;
+      if (spend) return `\`vercel ${spend}\` upgrades a plan, adds billing or creates a paid resource. ${SPEND_RULE}`;
       const reason = checkVercel(vercelArgs, env, vdir, unlinked ? { ...deps, linked: () => false } : deps);
       if (reason) return reason;
       // `vercel env run -- <command>` runs the command: check it too.

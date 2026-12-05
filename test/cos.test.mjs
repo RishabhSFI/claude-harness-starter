@@ -122,6 +122,25 @@ describe('status', () => {
   });
 });
 
+describe('status spend flags', () => {
+  test('lists one line per project with a flagged service under Needs you, and none when clean', () => {
+    const ops = (plan) => ({ paidServices: [plan === 'free' ? { service: 'neon', plan, card: 'no', cap: 'hard', alert: 'yes' } : { service: 'neon', plan }] });
+    const reg = join(tmp, 'ops-projects.json');
+    writeFileSync(reg, JSON.stringify({ projects: [
+      { id: 'a', name: 'Aaa', checkouts: [dirs.dirty], ops: ops('ask-owner') },
+      { id: 'b', name: 'Bbb', checkouts: [dirs.dirty], ops: ops('free') },
+      { id: 'c', name: 'Ccc', checkouts: [dirs.dirty] },
+    ] }));
+    const r = cos(['status', '--no-gh'], { registry: reg });
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.out, /- \*\*Aaa\*\* spend: neon \(nothing recorded\)/);
+    assert.ok(!/\*\*Bbb\*\* spend/.test(r.out));
+    assert.ok(!/\*\*Ccc\*\* spend/.test(r.out));
+    const json = JSON.parse(cos(['status', '--json', '--no-gh'], { registry: reg }).out);
+    assert.deepEqual(json.projects.find((p) => p.id === 'a').costFlags, ['neon (nothing recorded)']);
+  });
+});
+
 describe('route', () => {
   test('picks the project whose keyword phrase matches', () => {
     const r = cos(['route', 'the Pizza Ovens are late'], { registry });

@@ -729,3 +729,108 @@ describe('fails open', () => {
     assert.ok(Date.now() - t < 1500, 'well under a second plus node startup');
   });
 });
+
+describe('spending', () => {
+  const SPEND = /HARNESS_OWNER_SPEND=1/;
+  test('vercel commands that buy, upgrade or create a paid resource are blocked', () => {
+    for (const cmd of [
+      'vercel buy pro',
+      'vercel buy credits v0 100',
+      'vercel buy addon observability-plus',
+      'vercel teams create acme',
+      'vercel organizations teams create acme',
+      'vercel organization teams add acme',
+      'vercel storage create my-blob',
+      'vercel blob create-store my-blob',
+      'vercel integration add neon',
+      'vercel integration update neon --billing-plan x',
+      'vercel integration accept-terms neon',
+      'vercel install neon',
+      'vercel i neon',
+      'vercel domains buy example.com',
+      'vercel domain renew example.com',
+      'vercel domains transfer-in example.com',
+      'vercel project observability enable',
+      'vercel project speed-insights',
+      'vercel project priority enable',
+      'vercel team create acme',
+      'vercel domains auto-renew enable example.com',
+      'vercel ir create-threshold r 1 2 3',
+      'vercel integration-resource create-threshold r 1 2 3',
+      'vercel integration resource create-threshold r 1 2 3',
+      'vercel project speed-insights --json',
+      'vercel project speed-insights my-project',
+      'npx vercel buy pro',
+      'sh -c "vercel buy pro"',
+    ]) blocks(cmd, {}, SPEND);
+  });
+  test('setting or removing a Spend Management budget is blocked, with a message naming the owner', () => {
+    for (const cmd of [
+      'vercel billing budgets set --amount 5',
+      'vercel billing budgets remove',
+      'vercel billing budgets remove --project x',
+      'vercel ai-gateway budgets set team',
+      'vercel ai-gateway budgets remove project x',
+      'npx vercel billing budgets set',
+    ]) blocks(cmd, {}, /budget.*owner's Spend Management cap.*owner or the hub.*HARNESS_OWNER_SPEND=1/);
+    allows('HARNESS_OWNER_SPEND=1 vercel billing budgets set --amount 5');
+    allows('vercel ai-gateway budgets list');
+    allows('vercel ai-gateway budgets inspect team');
+    allows('vercel billing budgets list');
+  });
+  test('the block says what, why and how to proceed', () => {
+    blocks('vercel buy pro', {}, /\$0 beyond their subscription.*no card on file.*ask the owner in chat.*HARNESS_OWNER_SPEND=1 on that one command/);
+  });
+  test('reads, downgrades and spending caps are not blocked', () => {
+    for (const cmd of [
+      'vercel billing overview',
+      'vercel billing usage',
+      'vercel billing budgets set --help',
+      'vercel billing budgets inspect',
+      'vercel storage list',
+      'vercel blob list-stores',
+      'vercel integration list',
+      'vercel teams list',
+      'vercel domains list',
+      'vercel domains buy --help',
+      'vercel project observability disable',
+      'vercel project speed-insights disable',
+      'vercel project speed-insights --disable',
+      'vercel project observability',
+      'vercel project observability --json',
+      'vercel project priority',
+      'vercel domains auto-renew disable example.com',
+      'vercel ir inspect r',
+      'vercel ir connect r',
+      'vercel upgrade --dry-run',
+      'vercel pricing',
+    ]) allows(cmd);
+  });
+  test('HARNESS_OWNER_SPEND=1 inline lets one command through, like go-live', () => {
+    allows('HARNESS_OWNER_SPEND=1 vercel buy pro');
+    allows('env HARNESS_OWNER_SPEND=1 vercel teams create acme');
+    allows('HARNESS_OWNER_SPEND=1 vercel team create x');
+    allows('HARNESS_OWNER_SPEND=1 sh -c "vercel storage create x"');
+    allows('HARNESS_OWNER_SPEND=1 npx vercel buy pro');
+    blocks('export HARNESS_OWNER_SPEND=1; vercel buy pro', {}, SPEND);
+    blocks('HARNESS_OWNER_SPEND=1 true && vercel buy pro', {}, SPEND);
+    blocks('HARNESS_OWNER_SPEND=0 vercel buy pro', {}, SPEND);
+    blocks('HARNESS_OWNER_GO_LIVE=1 vercel buy pro', {}, SPEND);
+  });
+  test('spend counts only when set inline, never from the hook shell', () => {
+    const input = JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'vercel buy pro' }, cwd: repo });
+    const r = spawnSync(process.execPath, [HOOK], { input, encoding: 'utf8', env: { ...process.env, HARNESS_OWNER_SPEND: '1', VERCEL_BIN: fakeVercel, HOME: tmp } });
+    assert.match(JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason, SPEND);
+  });
+  test('gh api writes to billing settings are blocked; reads and other writes are not', () => {
+    blocks('gh api -X POST /organizations/acme/settings/billing/budgets -f x=1', {}, SPEND);
+    blocks('gh api --method PATCH /organizations/acme/settings/billing/budgets/1', {}, SPEND);
+    blocks('gh api --method=DELETE /organizations/acme/settings/billing/budgets/1', {}, SPEND);
+    blocks('gh api /organizations/acme/settings/billing/budgets -f amount=5', {}, SPEND);
+    blocks('gh -R acme/widgets api -XPOST /orgs/acme/settings/billing/x', {}, SPEND);
+    allows('gh api /users/me/settings/billing/actions');
+    allows('gh api --method GET /organizations/acme/settings/billing/budgets -f per_page=5');
+    allows('gh api repos/acme/widgets/issues -f title=x');
+    allows('HARNESS_OWNER_SPEND=1 gh api -X POST /organizations/acme/settings/billing/budgets -f x=1');
+  });
+});
