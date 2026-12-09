@@ -140,3 +140,22 @@ the reviewed head. A plain `gh pr merge` (the hub's, after the owner's yes)
 is stopped by walls only until pr-check passes, so the steward prompt
 forbids it.
 Every other merge is the hub's, after the owner's yes.
+
+## Keeping the sidebar clean
+
+- File every worker you start into the sidebar group "Chief of Staff":
+  `mcp__ccd_sidebar__list_groups`; if missing, `create_group` with that name;
+  then `mcp__ccd_sidebar__move_sessions` with the new session's id.
+- Once you've verified a worker's PR merged, or its work is superseded or
+  done and its PR waits only on the owner, archive it with
+  `mcp__ccd_session_mgmt__archive_session` in the same turn, and say so in
+  one line.
+
+## Gates
+
+`/until-ready` loops only in projects with `.claude/gate.json`. When status
+shows `gate no` for a project with code, send a worker: "draft
+.claude/gate.json from this project's real checks (tests, lint, build, QA
+script), prove each step passes, commit it on a task branch, open a PR".
+Every gate you draft or review ends with `{"name": "security audit", "run":
+"node <H>/gate/security-audit.mjs"}`.

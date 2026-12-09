@@ -14,17 +14,24 @@
 // "serve" and "qa" are optional: QA runs against the served local build.
 // The run waits in a machine-wide queue (queue.mjs); steps see HARNESS_QUEUE_HELD=1.
 // "rules" are project rules for the task (files not to touch, what not to run).
+// After every step and QA pass, one more step, "pstack evidence", needs proof
+// that pstack:deslop and pstack:no-comments ran on the diff that ships: a Skill
+// tool call for each in the session transcript (or its subagents), and a marker
+// from `until-ready.mjs ran <skill> "<note>"` made after that call, on a tree
+// no file has changed since (see fingerprint.mjs). GATE_PSTACK=off skips this
+// step and is the Codex gate's switch only (Codex has no pstack skills).
 //
 // The gate is per session: state lives in <main checkout>/.claude/loop/
 // <session id>.json, written by until-ready.mjs, and names the folder the work
 // is in (the main checkout or a worktree). Sessions without it stop normally.
 
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:net";
 import { dirname, join, resolve } from "node:path";
+import { treeFingerprint } from "./fingerprint.mjs";
 import { QueueTimeout, heldEnv, withSlot } from "./queue.mjs";
 
 const input = JSON.parse(readFileSync(0, "utf8") || "{}");
@@ -43,6 +50,7 @@ const stateFile = join(mainCheckout(here), ".claude", "loop", `${input.session_i
 if (!input.session_id || !existsSync(stateFile)) process.exit(0);
 
 const deadFile = `${stateFile.replace(/\.json$/, "")}.deadends.md`;
+const markerFile = `${stateFile.replace(/\.json$/, "")}.pstack.json`;
 const state = JSON.parse(readFileSync(stateFile, "utf8"));
 const block = (reason) => {
   writeFileSync(stateFile, JSON.stringify(state, null, 2));
@@ -53,6 +61,7 @@ const block = (reason) => {
 // The turn after a pass or a give-up is Claude's report. Let it end.
 if (state.done) {
   rmSync(deadFile, { force: true });
+  rmSync(markerFile, { force: true });
   rmSync(stateFile, { force: true });
   process.exit(0);
 }
@@ -115,6 +124,7 @@ function normalizeLine(line) {
 }
 function signature(stepName, out) {
   const lines = out.split("\n").map((l) => l.trim()).filter(Boolean);
+  if (stepName === "pstack evidence") return `${stepName}: ${lines.slice(1).map(normalizeLine).join(" | ")}`;
   const real = lines.filter((l) => !PASSING.test(l) && !NOISE.test(l) && ERROR_LINE.test(l));
   const shown = (real.length ? real : lines.slice(-1)).slice(0, 3).map(normalizeLine);
   const count = lines.filter((l) => FAILURE_START.test(l)).length;
@@ -162,6 +172,67 @@ async function qa() {
 const steps = (config.steps || []).map((s) => [s.name, () => sh(s.run)]);
 if (config.qa) steps.push([`QA (${config.qa})`, qa]);
 
+const PSTACK_SKILLS = ["deslop", "no-comments"];
+
+function skillRuns(transcript) {
+  const files = [transcript];
+  const subDir = join(transcript.replace(/\.jsonl$/, ""), "subagents");
+  try { for (const f of readdirSync(subDir)) if (f.endsWith(".jsonl")) files.push(join(subDir, f)); } catch {}
+  const since = Date.parse(state.started) || 0;
+  const calls = [];
+  const failed = new Set();
+  for (const f of files) {
+    let text;
+    try { text = readFileSync(f, "utf8"); } catch { continue; }
+    for (const line of text.split("\n")) {
+      let entry;
+      try { entry = JSON.parse(line); } catch { continue; }
+      const content = entry?.message?.content;
+      if (!Array.isArray(content)) continue;
+      for (const part of content) {
+        if (part?.type === "tool_result" && part.is_error === true && part.tool_use_id) failed.add(part.tool_use_id);
+        if (part?.type !== "tool_use" || part.name !== "Skill") continue;
+        const skill = PSTACK_SKILLS.find((k) => part.input?.skill === `pstack:${k}`);
+        const at = Date.parse(entry.timestamp) || 0;
+        if (skill && at >= since) calls.push({ skill, at, id: part.id });
+      }
+    }
+  }
+  const last = {};
+  for (const { skill, at, id } of calls) {
+    if (id && failed.has(id)) continue;
+    if (!(skill in last) || at > last[skill]) last[skill] = at;
+  }
+  return last;
+}
+
+let startTree = null;
+let startTreeError = null;
+if (process.env.GATE_PSTACK !== "off") {
+  try { startTree = treeFingerprint(dir); } catch (e) { startTreeError = e.message; }
+}
+
+function evidence() {
+  const problems = [];
+  let runs = {};
+  if (!input.transcript_path || !existsSync(input.transcript_path)) problems.push("The Stop hook gave no readable transcript_path, so the skill runs can't be checked. Run both skills in this session, record them, and end your turn again.");
+  else runs = skillRuns(input.transcript_path);
+  let marks = {};
+  try { marks = JSON.parse(readFileSync(markerFile, "utf8")); } catch {}
+  const tree = startTree;
+  if (startTreeError) problems.push(`Couldn't fingerprint ${dir}: ${startTreeError}`);
+  for (const skill of PSTACK_SKILLS) {
+    const record = `node ~/Projects/claude-harness/gate/until-ready.mjs ran ${skill} "<what it found or changed>"`;
+    const mark = marks[skill];
+    if (input.transcript_path && existsSync(input.transcript_path) && !(skill in runs)) problems.push(`pstack:${skill} was never run in this session. Run the pstack:${skill} skill on the diff, fix what it finds, then record it: ${record}`);
+    else if (!mark) problems.push(`${skill} has no marker. After running pstack:${skill} on the final diff, record it: ${record}`);
+    else if (tree && mark.tree !== tree) problems.push(`Code changed after ${skill} ran: run pstack:${skill} again on the current diff, then ${record}`);
+    else if (skill in runs && (Date.parse(mark.at) || 0) < runs[skill]) problems.push(`pstack:${skill} ran after its marker was written: record it again with ${record}`);
+  }
+  return problems.length ? { ok: false, out: `pstack evidence missing:\n- ${problems.join("\n- ")}` } : { ok: true, out: "pstack:deslop and pstack:no-comments ran on the current diff." };
+}
+if (process.env.GATE_PSTACK !== "off") steps.push(["pstack evidence", evidence]);
+
 // The whole run holds one machine-wide slot (gate/queue.mjs). The hook gets
 // 1800s, so wait at most 8 min; past that, ask Claude to end its turn again
 // (no attempt used) instead of running beside everyone else. After 3 such
@@ -190,7 +261,8 @@ const names = steps.map(([n]) => n.replace(/ \(.*/, "")).join(", ");
 if (!failed) {
   state.done = true;
   rmSync(deadFile, { force: true });
-  block(`Gate passed (${names}) in ${dir}.\n${summary}\n\n${goal}\nFinish as the until-ready skill says (on a task branch: commit, push the branch, open a PR), then write the report with these QA lines. Don't change more code.`);
+  rmSync(markerFile, { force: true });
+  block(`Gate passed (${names}) in ${dir}.\n${summary}\n\n${goal}\nFinish as the until-ready skill says (on a task branch: commit, push the branch, open a PR), then write the report with these QA lines. The PR body needs the "## pstack checklist" section (pr-check fails without it). Don't change more code.`);
 }
 const sig = signature(failed.name, failed.out);
 const repeated = state.lastSignature === sig;
@@ -202,6 +274,7 @@ const deadBlock = deadEnds ? `\n\nDead ends so far (don't repeat these):\n${dead
 const giveUp = (why) => {
   state.done = true;
   rmSync(deadFile, { force: true });
+  rmSync(markerFile, { force: true });
   block(`Gate: "${failed.name}" ${why} Stop and report to the owner: the goal, what is blocking you, what you tried, and this output. Push the branch and open a draft PR (--draft) so the work isn't lost.${deadBlock}\n\n${tail(failed.out)}`);
 };
 if (state.attempts >= max) giveUp(`still fails after ${max} tries.`);

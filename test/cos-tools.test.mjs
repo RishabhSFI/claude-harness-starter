@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { capStatus, checkState, DECISIONS, evaluatePr, loadConfig, publicBaseOf, riskOf, parsePrRef, rateWindow, renderPrCheck, repoFromRemote, resolveConfig, runPrCheck, runTool, stopRule, workerModel } from '../cos-tools.mjs';
+import { capStatus, checkPstackList, checkState, DECISIONS, evaluatePr, loadConfig, publicBaseOf, riskOf, parsePrRef, rateWindow, renderPrCheck, repoFromRemote, resolveConfig, runPrCheck, runTool, stopRule, workerModel } from '../cos-tools.mjs';
 
 const COS = fileURLToPath(new URL('../cos.mjs', import.meta.url));
 const run = (...args) => spawnSync(process.execPath, [COS, ...args], { encoding: 'utf8' });
@@ -31,14 +31,23 @@ Scope review: pass (scope reviewer subagent, opus)
 Code review: independent reviewer, Opus subagent, found nothing.
 Security audit: no findings.
 Phone screenshots at 375 and 390 are attached.
+
+## pstack checklist
+- [x] poteto-mode loaded
+- [x] Design: one small module, no new layers
+- [x] deslop: removed two stray logs
+- [x] no-comments: deleted one narrating comment
+- [x] Independent review: reviewer subagent, Opus, found nothing
 `;
+const LIST_REVIEW = /^- \[x\] Independent review:.*$/m;
+const withoutListReview = (body) => body.replace(LIST_REVIEW, '');
 const OK_CHECKS = [{ name: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS' }, { context: 'vercel', state: 'SUCCESS' }];
 const good = (over = {}) => ({ body: BODY, files: [{ path: 'app/page.tsx' }], statusCheckRollup: OK_CHECKS, ...over });
 const failing = (r, name) => r.lines.find((l) => l.name === name && l.status === 'FAIL');
 
 describe('pr-check', () => {
   const line = (r, name) => r.lines.find((l) => l.name === name);
-  const sonnet = BODY.replace('Code review: independent reviewer, Opus subagent', 'Code review: independent reviewer, Sonnet subagent').replace('(scope reviewer subagent, opus)', '(scope reviewer subagent, sonnet)');
+  const sonnet = BODY.replace('Code review: independent reviewer, Opus subagent', 'Code review: independent reviewer, Sonnet subagent').replace('(scope reviewer subagent, opus)', '(scope reviewer subagent, sonnet)').replace('reviewer subagent, Opus, found nothing', 'reviewer subagent, Sonnet, found nothing');
 
   test('a risky diff needs an Opus review line (past merges: a 28-line auth change and a 328-line page, both Sonnet-only)', () => {
     assert.equal(riskOf({ additions: 20, deletions: 3 }, ['app/page.tsx']), null);
@@ -117,7 +126,7 @@ describe('pr-check', () => {
   });
 
   test('fails when no reviewer or no Security audit line', () => {
-    assert.ok(failing(evaluatePr(good({ body: BODY.replace(/^Code review:.*$/m, '') })), 'reviewer'));
+    assert.ok(failing(evaluatePr(good({ body: withoutListReview(BODY.replace(/^Code review:.*$/m, '')) })), 'reviewer'));
     assert.ok(failing(evaluatePr(good({ body: BODY.replace(/^Security audit:.*$/m, '') })), 'security-audit'));
   });
 
@@ -146,14 +155,14 @@ describe('pr-check', () => {
 
   test('negated reviewer lines do not count', () => {
     for (const line of ['Code review: none ran, Opus reviewer pending.', 'Reviewed by Opus: not reviewed yet.', 'No review by a subagent.', 'Independent review (Opus) pending', 'Review: waiting on a different model']) {
-      assert.ok(failing(evaluatePr(good({ body: BODY.replace(/^Code review:.*$/m, line) })), 'reviewer'), line);
+      assert.ok(failing(evaluatePr(good({ body: withoutListReview(BODY.replace(/^Code review:.*$/m, line)) })), 'reviewer'), line);
     }
     assert.equal(evaluatePr(good({ body: BODY.replace(/^Code review:.*$/m, 'Code review: Opus subagent, no findings.') })).ok, true);
   });
 
   test('a line that only names the scope review is not the independent code review', () => {
     for (const line of ['Reviewers: scope review by Opus', 'Scope review by Opus subagent', 'Reviewers: scope reviewer (sonnet)']) {
-      const body = BODY.replace(/^Code review:.*$/m, line).replace(/^Scope review:.*$/m, '');
+      const body = withoutListReview(BODY.replace(/^Code review:.*$/m, line).replace(/^Scope review:.*$/m, ''));
       assert.ok(failing(evaluatePr(good({ body })), 'reviewer'), line);
     }
     const both = BODY.replace(/^Code review:.*$/m, 'Reviewers: code review by Opus subagent; scope review by Sonnet');
@@ -220,6 +229,130 @@ describe('pr-check', () => {
     const b = run('pr-check', '5', '--fixture', badFile);
     assert.equal(b.status, 1);
     assert.match(b.stdout, /checks: FAIL - failing: ci/);
+  });
+});
+
+describe('pstack checklist', () => {
+  const LIST = BODY.slice(BODY.indexOf('## pstack checklist'));
+  const lineOf = (re) => LIST.split('\n').find((l) => re.test(l));
+  const edit = (re, to) => LIST.replace(lineOf(re), to);
+
+  test('a full checklist passes, at any heading level and case', () => {
+    assert.deepEqual(checkPstackList(LIST), { ok: true, problems: [] });
+    assert.equal(checkPstackList(LIST.replace('## pstack checklist', '### PStack Checklist')).ok, true);
+    assert.equal(checkPstackList(LIST.replaceAll('- [x]', '* [X]')).ok, true);
+  });
+
+  test('each of the five items fails when missing, naming it', () => {
+    for (const [name, re] of [['poteto-mode loaded', /poteto-mode loaded/], ['Design', /Design:/], ['deslop', /^- \[x\] deslop:/], ['no-comments', /no-comments:/], ['Independent review', /Independent review/]]) {
+      const r = checkPstackList(edit(re, ''));
+      assert.equal(r.ok, false, name);
+      assert.match(r.problems[0], new RegExp(`"${name}" is missing`));
+    }
+    assert.match(checkPstackList('Nothing here.').problems[0], /No "## pstack checklist" section/);
+    assert.equal(evaluatePr(good({ body: BODY.replace(LIST, '') })).lines.find((l) => l.name === 'pstack-checklist').status, 'FAIL');
+  });
+
+  test('unticked items fail', () => {
+    const r = checkPstackList(edit(/deslop:/, '- [ ] deslop: removed two stray logs'));
+    assert.match(r.problems[0], /"deslop" is not ticked/);
+    assert.match(checkPstackList(edit(/Design:/, '- Design: a plain bullet')).problems[0], /"Design" is not ticked/);
+  });
+
+  test('placeholder, empty and pending text fails', () => {
+    for (const text of ['<what the design was>', '', 'pending', 'none', 'TBD']) {
+      const r = checkPstackList(edit(/Design:/, `- [x] Design: ${text}`));
+      assert.equal(r.ok, false, text);
+      assert.match(r.problems[0], /"Design" has no real text/, text);
+    }
+    assert.match(checkPstackList(edit(/Independent review/, '- [x] Independent review: <reviewer, model>')).problems[0], /no real text/);
+  });
+
+  test('honest nothing-to-report values pass', () => {
+    for (const [re, line] of [[/deslop:/, '- [x] deslop: none found'], [/no-comments:/, '- [x] no-comments: no findings'], [/deslop:/, '- [x] deslop: nothing to change'], [/Design:/, '- [x] Design: n/a, docs only']]) {
+      assert.deepEqual(checkPstackList(edit(re, line)), { ok: true, problems: [] }, line);
+    }
+  });
+
+  test('a skill item that says it did not run fails', () => {
+    for (const [name, re] of [['deslop', /deslop:/], ['no-comments', /no-comments:/]]) {
+      for (const text of ['n/a', 'skipped', 'did not run', 'not run', 'pending']) {
+        const r = checkPstackList(edit(re, `- [x] ${name}: ${text}`));
+        assert.equal(r.ok, false, `${name}: ${text}`);
+        assert.match(r.problems[0], new RegExp(`"${name}"`));
+      }
+    }
+    assert.match(checkPstackList(edit(/deslop:/, '- [x] deslop: skipped, no time')).problems[0], /"deslop" says the skill did not run/);
+  });
+
+  test('"poteto-mode loaded" followed by a negation fails', () => {
+    for (const tail of [' - no, forgot', ' not loaded', ': never loaded', ' (forgot)']) {
+      const r = checkPstackList(edit(/poteto-mode loaded/, `- [x] poteto-mode loaded${tail}`));
+      assert.equal(r.ok, false, tail);
+      assert.match(r.problems[0], /"poteto-mode loaded"/);
+    }
+    assert.equal(checkPstackList(edit(/poteto-mode loaded/, '- [x] poteto-mode loaded, via the Skill tool')).ok, true);
+  });
+
+  test('the review item needs an actual model word', () => {
+    for (const text of ['a subagent looked', 'pstack', 'different model', 'a colleague']) {
+      assert.match(checkPstackList(edit(/Independent review/, `- [x] Independent review: ${text}`)).problems[0], /names no reviewer model/, text);
+    }
+    for (const text of ['Opus, pending', 'Opus: none', 'Sonnet, not run']) {
+      assert.equal(checkPstackList(edit(/Independent review/, `- [x] Independent review: ${text}`)).ok, false, text);
+    }
+    for (const text of ['Opus subagent, nothing found yet', 'GPT via codex, two findings fixed', 'Haiku']) {
+      assert.equal(checkPstackList(edit(/Independent review/, `- [x] Independent review: ${text}`)).ok, true, text);
+    }
+  });
+
+  test('review lines that report no findings are real reviews', () => {
+    for (const text of ['thermo-nuclear subagent, opus; found none', 'opus subagent; findings: none', 'Opus reviewer found no blockers, follow-ups none']) {
+      assert.deepEqual(checkPstackList(edit(/Independent review/, `- [x] Independent review: ${text}`)), { ok: true, problems: [] }, text);
+    }
+  });
+
+  test('review negations fail', () => {
+    for (const text of ['Opus, yet to run', 'not done, Opus later', 'none, but Opus will look', 'todo: Opus', 'Opus - reviewer: none', 'Opus reviews: none']) {
+      assert.equal(checkPstackList(edit(/Independent review/, `- [x] Independent review: ${text}`)).ok, false, text);
+    }
+  });
+
+  test('skill items reject negations and accept nothing-to-report', () => {
+    for (const [name, re] of [['deslop', /deslop:/], ['no-comments', /no-comments:/]]) {
+      for (const text of ['no', 'no, forgot', 'not yet', 'will run later', 'later', 'forgot', 'not needed', 'no time']) {
+        assert.equal(checkPstackList(edit(re, `- [x] ${name}: ${text}`)).ok, false, `${name}: ${text}`);
+      }
+      for (const text of ['no findings', 'nothing to change', 'none found', 'no slop found']) {
+        assert.equal(checkPstackList(edit(re, `- [x] ${name}: ${text}`)).ok, true, `${name}: ${text}`);
+      }
+    }
+  });
+
+  test('"poteto-mode loaded: false" and "nope" fail', () => {
+    for (const tail of [': false', ' nope', ' - false']) {
+      assert.equal(checkPstackList(edit(/poteto-mode loaded/, `- [x] poteto-mode loaded${tail}`)).ok, false, tail);
+    }
+  });
+
+  test('the review item must name a model and not be a negation', () => {
+    assert.match(checkPstackList(edit(/Independent review/, '- [x] Independent review: a colleague looked')).problems[0], /names no reviewer model/);
+    assert.match(checkPstackList(edit(/Independent review/, '- [x] Independent review: Opus, not yet reviewed')).problems[0], /says no review happened$/);
+    assert.match(checkPstackList(edit(/Independent review/, '- [x] Independent review: Opus: none')).problems[0], /says no review happened/);
+    assert.equal(checkPstackList(edit(/Independent review/, '- [x] Independent review: Sonnet subagent, one finding fixed')).ok, true);
+  });
+
+  test('a checklist shown inside a fence is ignored, and the section ends at the next heading', () => {
+    assert.equal(checkPstackList('```\n' + LIST + '\n```').ok, false);
+    assert.equal(checkPstackList(`${LIST.replace('- [x] no-comments: deleted one narrating comment\n', '')}\n## Notes\n- [x] no-comments: elsewhere\n`).ok, false);
+  });
+
+  test('pr-check prints the line with the first problem', () => {
+    const r = evaluatePr(good({ body: BODY.replace(lineOf(/no-comments:/), '- [ ] no-comments: deleted one narrating comment') }));
+    const line = r.lines.find((l) => l.name === 'pstack-checklist');
+    assert.equal(line.status, 'FAIL');
+    assert.match(line.note, /"no-comments" is not ticked/);
+    assert.equal(r.ok, false);
   });
 });
 

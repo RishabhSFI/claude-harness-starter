@@ -30,6 +30,13 @@ Open questions for the owner:
 Scope review: pass (scope reviewer subagent, opus)
 
 Security audit: no findings.
+
+## pstack checklist
+- [x] poteto-mode loaded
+- [x] Design: one small module, no new layers
+- [x] deslop: removed two stray logs
+- [x] no-comments: deleted one narrating comment
+- [x] Independent review: reviewer subagent, Sonnet, found nothing
 `;
 const OK = [{ name: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS' }];
 const me = (body) => ({ author: { login: 'acme' }, body });

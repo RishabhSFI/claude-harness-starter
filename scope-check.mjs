@@ -24,7 +24,7 @@ const isNone = (text) => /^(none|nothing|n\/a)\.?$/i.test(text.trim());
 const isEmpty = (text) => isNone(text) || STARTS_WITH_PLACEHOLDER.test(text.trim());
 
 /** The text with fenced code blocks blanked, so a template shown in a fence is never read as the section. */
-function unfenced(text) {
+export function unfenced(text) {
   let fence = null;
   return text
     .split(/\r?\n/)

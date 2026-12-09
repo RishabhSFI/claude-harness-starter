@@ -1,7 +1,7 @@
 // Small checks the hub runs instead of reading things itself. Each prints a few check lines it can trust; PR text that pr-check quotes is fenced and stays untrusted data.
 // They check and report; merging and every other act stays the hub's, after the owner's yes.
 //
-//   cos.mjs pr-check <owner/repo#N | N> [-R owner/repo] [--allow-no-checks] [--fixture pr.json] [--registry projects.json]   (also prints the PR's Asked-vs-delivered section, first 60 lines)
+//   cos.mjs pr-check <owner/repo#N | N> [-R owner/repo] [--allow-no-checks] [--fixture pr.json] [--registry projects.json]   (also prints the PR's Asked-vs-delivered section, first 60 lines; the body also needs a "## pstack checklist" with five ticked items)
 //   cos.mjs stop-rule --all <pct> --fable <pct> [--five-hour <pct>] [--now <ISO time>] [--workers N]
 //   cos.mjs rate --start-all A --start-fable B --now-all C --now-fable D --worker-hours H
 //   cos.mjs cap --working N [--want W] [--json]
@@ -12,7 +12,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkLedger, section } from './scope-check.mjs';
+import { checkLedger, section, unfenced } from './scope-check.mjs';
 import { DEFAULT_APPROVAL, RISKY_LINES, resolveApproval, reviewClean, reviewOfHead, riskOf, tierOf } from './pr-policy.mjs';
 
 export { RISKY_LINES, riskOf };
@@ -107,12 +107,58 @@ export function checkState(c) {
 }
 
 const UI_FILE = /\.(tsx|jsx|css|scss|sass|less|html|vue|svelte|astro)$/i;
-const NOT_A_REVIEW = /\bno\s+(?:independent\s+)?review|\bnot\s+(?:yet\s+)?(?:been\s+)?review|\bunreviewed\b|\byet\b|\bpending\b|\bnone\s+ran\b|\bnot\s+run\b|\bwaiting\b|\breview(?:er)?s?\s*:\s*none\b|\bskipped\b|\bunavailable\b|\bnot\s+used\b/i;
+const NOT_REVIEWED = /\bno\s+(?:independent\s+)?review|\bnot\s+(?:yet\s+)?(?:been\s+)?review|\bunreviewed\b|\bpending\b|\bnone\s+ran\b|\bnot\s+run\b|\bwaiting\b|\breview(?:er)?s?\s*:\s*none\b|\bskipped\b|\bunavailable\b|\bnot\s+used\b/i;
+const NOT_A_REVIEW = new RegExp(`${NOT_REVIEWED.source}|\\byet\\b`, 'i');
 const SCOPE_PHRASE = /scope[\s-]review(?:er)?\b[^;,.\n]*/gi;
 const REVIEWER_LINE = /\b(?:independent\s+)?review(?:ers?|ed by)?\b[^\n]*\b(?:opus|sonnet|haiku|fable|gpt|codex|gemini|pstack|subagent|different model)\b/i;
 
 /** True for a body line that names a code reviewer: not a negation, and not only the scope review. */
 const namesReviewer = (l) => !NOT_A_REVIEW.test(l) && REVIEWER_LINE.test(l.replace(SCOPE_PHRASE, ''));
+
+const CHECKLIST_HEADING = /^(#{1,6})\s*pstack checklist\s*:?\s*$/i;
+const CHECKLIST_ITEM = /^(?:[-*+]|\d+[.)])\s+(?:\[( |x|X)\]\s*)?(.*)$/;
+const PLACEHOLDER = /^<[^>]*>?/;
+const NO_VALUE = /^(?:pending|none|n\/a|na|tbd|todo|skipped|not run|did not run|didn'?t run|not done)\W*$/i;
+const SKILL_NOT_RUN = /^\W*(?:skipped|did not run|didn'?t run|not run|pending|not yet|later|forgot|not needed|no\W*$|no\b(?!\s+(?:findings?|changes?|slop|issues?|edits?|problems?|comments?)\b))|\bwill (?:run|do)\b[^.;]*\blater\b/i;
+const NEGATED_LOADED = /^\W*(?:no\b|nope\b|false\b|not\b|never\b|forgot|n\/a|pending|skipped)|\b(?:not loaded|never loaded|did not load|didn'?t load|forgot)\b/i;
+const MODELS = 'opus|sonnet|haiku|fable|gpt|codex|gemini';
+const REVIEW_MODEL = new RegExp(`\\b(?:${MODELS})\\b`, 'i');
+const NONE_REVIEW = new RegExp(`\\b(?:${MODELS}|reviewers?|reviews)\\s*:\\s*none\\W*$|^\\W*(?:none\\s*,\\s*but|todo|not done)\\b|\\byet to\\b`, 'i');
+const CHECKLIST = [
+  { name: 'poteto-mode loaded', label: /^poteto-mode loaded\b/i, bare: true },
+  { name: 'Design', label: /^design\s*:\s*/i },
+  { name: 'deslop', label: /^deslop\s*:\s*/i, skill: true },
+  { name: 'no-comments', label: /^no-comments\s*:\s*/i, skill: true },
+  { name: 'Independent review', label: /^independent review\s*:\s*/i, review: true },
+];
+
+/**
+ * The "## pstack checklist" section of a PR body: five ticked items, each with real text (the review one names a model).
+ * @param {string} body
+ * @returns {{ok: boolean, problems: string[]}}
+ */
+export function checkPstackList(body) {
+  const lines = unfenced(typeof body === 'string' ? body : '').split('\n');
+  const at = lines.findIndex((l) => CHECKLIST_HEADING.test(l.trim()));
+  if (at < 0) return { ok: false, problems: ['No "## pstack checklist" section'] };
+  const level = lines[at].trim().match(/^#+/)[0].length;
+  const end = lines.findIndex((l, i) => i > at && /^#{1,6}\s/.test(l.trim()) && l.trim().match(/^#+/)[0].length <= level);
+  const items = lines.slice(at + 1, end < 0 ? undefined : end).map((l) => l.trim().match(CHECKLIST_ITEM)).filter(Boolean).map((m) => ({ ticked: m[1] === 'x' || m[1] === 'X', text: m[2].trim() }));
+  const problems = [];
+  for (const item of CHECKLIST) {
+    const found = items.find((i) => item.label.test(i.text));
+    if (!found) { problems.push(`pstack checklist item "${item.name}" is missing`); continue; }
+    if (!found.ticked) { problems.push(`pstack checklist item "${item.name}" is not ticked`); continue; }
+    const text = found.text.replace(item.label, '').trim();
+    if (item.bare) {
+      if (NEGATED_LOADED.test(text)) problems.push(`pstack checklist item "${item.name}" says it was not done`);
+    } else if (!text || PLACEHOLDER.test(text) || NO_VALUE.test(text)) problems.push(`pstack checklist item "${item.name}" has no real text`);
+    else if (item.skill && SKILL_NOT_RUN.test(text)) problems.push(`pstack checklist item "${item.name}" says the skill did not run`);
+    else if (item.review && !REVIEW_MODEL.test(text)) problems.push('pstack checklist item "Independent review" names no reviewer model');
+    else if (item.review && (NOT_REVIEWED.test(text) || NONE_REVIEW.test(text))) problems.push(`pstack checklist item "Independent review" says no review happened`);
+  }
+  return { ok: !problems.length, problems };
+}
 
 /** A passing check is an actual SUCCESS, not NEUTRAL or SKIPPED (those don't fail, but all-skipped proves nothing). */
 const succeeded = (c) => String(c?.conclusion ?? c?.state ?? '').toUpperCase() === 'SUCCESS';
@@ -166,6 +212,8 @@ export function evaluatePr(pr, { allowNoChecks = false, publicBase = null, appro
   if (!open.length) add('owner-questions', 'pass', 'no open owner questions');
   else if (publicBase === false) add('owner-questions', 'FLAG', `${open.length} open owner question(s); ${base} is not public in projects.json`);
   else add('owner-questions', 'FAIL', `${open.length} open owner question(s) and ${base} is ${publicBase ? 'public in projects.json' : 'not declared in projects.json, so treated as public'}. A "merge it" is not an answer: ask the owner, write each answer into the body, then set "Open questions for the owner: none"`);
+  const pstack = checkPstackList(body);
+  add('pstack-checklist', pstack.ok ? 'pass' : 'FAIL', pstack.ok ? 'five items ticked' : pstack.problems[0]);
   const audit = /security audit/i.test(body);
   add('security-audit', audit ? 'pass' : 'FAIL', audit ? '"Security audit" line present' : 'no "Security audit" line');
 

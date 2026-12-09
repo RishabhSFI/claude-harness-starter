@@ -39,6 +39,8 @@ ${what}
 
 ## How work happens here
 - Build with pstack end to end: load the \`pstack:poteto-mode\` skill, follow its playbook (design first, delegated build, independent review before a PR).
+- Delegate code-writing and helper tasks to \`pstack:poteto-agent\` subagents, never \`general-purpose\`. Before a PR, run \`pstack:deslop\` and \`pstack:no-comments\` on the diff and record each with \`until-ready.mjs ran <skill> "<note>"\`.
+- The PR body carries a \`## pstack checklist\` with five ticked items: poteto-mode loaded, Design, deslop, no-comments, Independent review (reviewer and model).
 - Use \`/until-ready\` for anything that changes code. The first task in a new project adds \`.claude/gate.json\` with this project's checks (tests, lint, build) once there is code to check.
 - Work on a task branch and open a PR. Never push to \`main\` directly.
 

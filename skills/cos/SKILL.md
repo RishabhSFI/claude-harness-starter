@@ -39,15 +39,7 @@ When you start (or after a compaction), read, in order:
 (`ls H/reports/cos-handoff-* | tail -1`), the latest brief
 `H/reports/cos-<date>.md`, then the wiki pages those name.
 
-### Keeping the sidebar clean
-
-- File every worker you start into the sidebar group "Chief of Staff":
-  `mcp__ccd_sidebar__list_groups`; if missing, `create_group` with that name;
-  then `mcp__ccd_sidebar__move_sessions` with the new session's id.
-- Once you've verified a worker's PR merged, or its work is superseded or
-  done and its PR waits only on the owner, archive it with
-  `mcp__ccd_session_mgmt__archive_session` in the same turn, and say so in
-  one line.
+Sidebar upkeep: reference.md, "Keeping the sidebar clean".
 
 ## Reading files and chat history
 
@@ -143,6 +135,12 @@ Don't stop to ask about routine choices; decide and list your decisions in
 the report. If the project has no .claude/gate.json, draft one from its
 real checks and commit it with the work.
 
+Delegate code-writing and helper tasks to `pstack:poteto-agent` subagents
+(subagent_type "pstack:poteto-agent"), never `general-purpose`; `reader` and
+`history-reader` stay for reads. Run pstack:deslop and pstack:no-comments on
+the final diff, then `node <H>/gate/until-ready.mjs ran <skill> "<note>"` for
+each. The gate checks both.
+
 Follow the global rules: phone use, security audit before the PR, chat size,
 turn ends (end only at a PR, when blocked, or with a question), history
 reading, review sizing, GitHub origin only.
@@ -155,7 +153,15 @@ review of the deliverable itself (Opus for plans, hiring, money and people)
 beside the code review, repeated until it passes. Then run
 `node <H>/scope-check.mjs --pr <origin owner/repo>#<n>` (or `--file
 <report>` when there is no PR) and fix what it names. The PR body names the
-independent reviewer and model, and has a "Security audit" line.
+independent reviewer and model, and has a "Security audit" line and this
+checklist, every box ticked with real text (`pr-check` checks it):
+
+    ## pstack checklist
+    - [x] poteto-mode loaded
+    - [x] Design: <data shape and approach>
+    - [x] deslop: <what it found or changed>
+    - [x] no-comments: <what it found or changed>
+    - [x] Independent review: <reviewer>, <model>, <what it found>
 
 Release rules for this project: <public list from projects.json>. Those
 need the owner's review: open a PR and stop there, with a preview deploy
@@ -219,7 +225,8 @@ owner's go-ahead is per public action.
 A worker's note is its claim, not proof. Before telling the owner anything
 is done (code, doc, artifact, plan, email):
 
-1. Run `node H/cos.mjs pr-check <owner/repo#N>`. With no PR, save the
+1. Run `node H/cos.mjs pr-check <owner/repo#N>` (it also checks the pstack
+   checklist: five ticked items). With no PR, save the
    report to a scratchpad file and run `node H/scope-check.mjs --file <it>`.
    For a code PR, a subagent gets the PR, its section and the owner's words
    and returns pass/fail and what the diff holds beyond the section. Don't
@@ -261,12 +268,7 @@ Steps and fallbacks are in reference.md ("New projects").
 
 ## Gates
 
-`/until-ready` loops only in projects with `.claude/gate.json`. When status
-shows `gate no` for a project with code, send a worker: "draft
-.claude/gate.json from this project's real checks (tests, lint, build, QA
-script), prove each step passes, commit it on a task branch, open a PR".
-Every gate you draft or review ends with `{"name": "security audit", "run":
-"node <H>/gate/security-audit.mjs"}`.
+No gate on a project with code: send a worker to draft one (reference.md, "Gates").
 
 ## Questions about the past
 

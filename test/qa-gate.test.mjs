@@ -167,7 +167,217 @@ describe('gate loop convergence', () => {
   });
 });
 
+describe('pstack evidence', () => {
+  const READY = join(ROOT, 'gate', 'until-ready.mjs');
+  const skillCall = (skill, timestamp, id) => JSON.stringify({ type: 'assistant', timestamp, message: { content: [{ type: 'tool_use', id, name: 'Skill', input: { skill } }] } });
+  const skillResult = (id, isError) => JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: isError, content: 'x' }] } });
+  const T0 = '2020-01-01T10:00:00.000Z';
+  let dir;
+  let sid;
+  let transcript;
+  const ran = (skill, note = 'found nothing') => spawnSync('node', [READY, 'ran', skill, note], { cwd: repo, encoding: 'utf8', env: { ...process.env, CLAUDE_CODE_SESSION_ID: sid } });
+  const gate = (extra = {}) => {
+    const r = spawnSync('node', [GATE], { input: JSON.stringify({ session_id: sid, cwd: repo, transcript_path: transcript, ...extra }), encoding: 'utf8' });
+    return JSON.parse(r.stdout).reason;
+  };
+
+  before(() => {
+    dir = mkdtempSync(join(tmpdir(), 'qaevid-'));
+  });
+  after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const start = (lines = [skillCall('pstack:deslop', T0), skillCall('pstack:no-comments', T0)]) => {
+    sid = `e${++n}`;
+    writeFileSync(join(repo, '.claude', 'gate.json'), JSON.stringify({ steps: [{ name: 'tests', run: 'true' }] }));
+    writeFileSync(join(repo, '.claude', 'loop', `${sid}.json`), JSON.stringify({ goal: 'g', dir: repo, attempts: 0 }));
+    transcript = join(dir, `${sid}.jsonl`);
+    writeFileSync(transcript, `${lines.join('\n')}\n`);
+    writeFileSync(join(repo, 'widgets.txt'), `widgets ${sid}\n`);
+  };
+  const markerFile = () => join(repo, '.claude', 'loop', `${sid}.pstack.json`);
+
+  test('passes with both skill runs in the transcript and fresh markers', () => {
+    start();
+    assert.equal(ran('deslop').status, 0);
+    assert.equal(ran('no-comments').status, 0);
+    const reason = gate();
+    assert.match(reason, /^Gate passed \(tests, pstack evidence\)/);
+    assert.match(reason, /## pstack checklist/);
+    assert.ok(!existsSync(markerFile()), 'the marker is cleaned up when the gate passes');
+  });
+
+  test('ran fingerprints the folder the gate watches, wherever it is run from', () => {
+    start();
+    const elsewhere = join(realpathSync(mkdtempSync(join(tmpdir(), 'qaelse-'))), 'wt');
+    try {
+      spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'x'], { cwd: repo });
+      assert.equal(spawnSync('git', ['worktree', 'add', '-q', '--detach', elsewhere], { cwd: repo }).status, 0);
+      const from = (skill) => spawnSync('node', [READY, 'ran', skill, 'found nothing'], { cwd: elsewhere, encoding: 'utf8', env: { ...process.env, CLAUDE_CODE_SESSION_ID: sid } });
+      assert.equal(from('deslop').status, 0);
+      assert.equal(from('no-comments').status, 0);
+      assert.match(gate(), /^Gate passed/);
+    } finally {
+      spawnSync('git', ['worktree', 'remove', '--force', elsewhere], { cwd: repo });
+    }
+  });
+
+  test('passes in a checkout that gitignores .claude/loop', () => {
+    start();
+    writeFileSync(join(repo, '.gitignore'), '.claude/loop/\n');
+    ran('deslop');
+    ran('no-comments');
+    try {
+      assert.match(gate(), /^Gate passed/);
+    } finally {
+      rmSync(join(repo, '.gitignore'), { force: true });
+    }
+  });
+
+  test('ran prints a one-line error, not a stack trace, when the tree cannot be fingerprinted', () => {
+    const broken = realpathSync(mkdtempSync(join(tmpdir(), 'qabroken-')));
+    try {
+      spawnSync('git', ['init', '-q'], { cwd: broken });
+      writeFileSync(join(broken, '.git', 'index'), 'not an index');
+      const r = spawnSync('node', [READY, 'ran', 'deslop', 'found nothing'], { cwd: broken, encoding: 'utf8', env: { ...process.env, CLAUDE_CODE_SESSION_ID: 'x1' } });
+      assert.equal(r.status, 1);
+      assert.match(r.stderr, /^Couldn't fingerprint/);
+      assert.equal(r.stderr.trim().split('\n').length, 1);
+    } finally {
+      rmSync(broken, { recursive: true, force: true });
+    }
+  });
+
+  test('fails when the transcript lacks a skill, naming the fix', () => {
+    start([skillCall('pstack:deslop', T0), 'not json', JSON.stringify({ type: 'user' })]);
+    ran('deslop');
+    ran('no-comments');
+    const reason = gate();
+    assert.match(reason, /pstack evidence/);
+    assert.match(reason, /pstack:no-comments was never run/);
+    assert.doesNotMatch(reason, /pstack:deslop was never run/);
+    assert.match(reason, /until-ready\.mjs ran no-comments/);
+  });
+
+  test('fails when a marker is missing', () => {
+    start();
+    ran('deslop');
+    const reason = gate();
+    assert.match(reason, /no-comments has no marker/);
+    assert.doesNotMatch(reason, /deslop has no marker/);
+  });
+
+  test('fails when a file changed after the marker', () => {
+    start();
+    ran('deslop');
+    ran('no-comments');
+    writeFileSync(join(repo, 'widgets.txt'), 'edited after\n');
+    const reason = gate();
+    assert.match(reason, /Code changed after deslop ran/);
+    assert.match(reason, /Code changed after no-comments ran/);
+  });
+
+  test('fails when the transcript path is absent', () => {
+    start();
+    ran('deslop');
+    ran('no-comments');
+    assert.match(gate({ transcript_path: undefined }), /no readable transcript_path/);
+    assert.match(gate({ transcript_path: join(dir, 'missing.jsonl') }), /no readable transcript_path/);
+  });
+
+  test('fails when a skill ran after its marker was written', () => {
+    start([skillCall('pstack:deslop', '2999-01-01T00:00:00.000Z'), skillCall('pstack:no-comments', T0)]);
+    ran('deslop');
+    ran('no-comments');
+    const reason = gate();
+    assert.match(reason, /pstack:deslop ran after its marker/);
+    assert.doesNotMatch(reason, /no-comments ran after/);
+  });
+
+  test('a subagent transcript counts', () => {
+    start([skillCall('pstack:deslop', T0)]);
+    mkdirSync(join(dir, sid, 'subagents'), { recursive: true });
+    writeFileSync(join(dir, sid, 'subagents', 'agent-1.jsonl'), `${skillCall('pstack:no-comments', T0)}\n`);
+    ran('deslop');
+    ran('no-comments');
+    assert.match(gate(), /^Gate passed/);
+  });
+
+  test('an evidence failure goes through the failure path: a repeat ends the loop', () => {
+    start();
+    assert.doesNotMatch(gate(), GIVE_UP);
+    assert.match(gate(), GIVE_UP);
+  });
+
+  test('every evidence problem is in the failure signature, so recording one skill is progress', () => {
+    start([]);
+    writeFileSync(transcript, `${skillCall('pstack:deslop', T0)}\n${skillCall('pstack:no-comments', T0)}\n`);
+    assert.match(gate(), /deslop has no marker/);
+    ran('deslop');
+    const second = gate();
+    assert.doesNotMatch(second, GIVE_UP);
+    assert.match(second, /no-comments has no marker/);
+  });
+
+  test('a step that writes a non-ignored file with changing content still passes', () => {
+    start();
+    const stamp = "require('fs').writeFileSync('stamp.txt', String(Math.random()))";
+    writeFileSync(join(repo, '.claude', 'gate.json'), JSON.stringify({ steps: [{ name: 'tests', run: `node -e "${stamp}"` }] }));
+    ran('deslop');
+    ran('no-comments');
+    try {
+      assert.match(gate(), /^Gate passed/);
+    } finally {
+      rmSync(join(repo, 'stamp.txt'), { force: true });
+    }
+  });
+
+  test('skill calls from before the gate was turned on do not count', () => {
+    start([skillCall('pstack:deslop', T0), skillCall('pstack:no-comments', T0)]);
+    writeFileSync(join(repo, '.claude', 'loop', `${sid}.json`), JSON.stringify({ goal: 'g', dir: repo, attempts: 0, started: '2020-01-01T11:00:00.000Z' }));
+    ran('deslop');
+    ran('no-comments');
+    const reason = gate();
+    assert.match(reason, /pstack:deslop was never run/);
+    assert.match(reason, /pstack:no-comments was never run/);
+  });
+
+  test('skill calls after the gate was turned on count', () => {
+    start([skillCall('pstack:deslop', '2020-01-01T12:00:00.000Z'), skillCall('pstack:no-comments', '2020-01-01T12:00:00.000Z')]);
+    writeFileSync(join(repo, '.claude', 'loop', `${sid}.json`), JSON.stringify({ goal: 'g', dir: repo, attempts: 0, started: '2020-01-01T11:00:00.000Z' }));
+    ran('deslop');
+    ran('no-comments');
+    assert.match(gate(), /^Gate passed/);
+  });
+
+  test('a skill call whose result is an error does not count', () => {
+    start([skillCall('pstack:deslop', T0, 'toolu_1'), skillResult('toolu_1', true), skillCall('pstack:no-comments', T0, 'toolu_2'), skillResult('toolu_2', false)]);
+    ran('deslop');
+    ran('no-comments');
+    const reason = gate();
+    assert.match(reason, /pstack:deslop was never run/);
+    assert.doesNotMatch(reason, /pstack:no-comments was never run/);
+  });
+
+  test('ran rejects other skills and an empty note, and records what it was told', () => {
+    start();
+    assert.equal(ran('unslop').status, 2);
+    assert.equal(ran('deslop', '   ').status, 2);
+    assert.ok(!existsSync(markerFile()));
+    assert.equal(ran('deslop', 'removed two stray logs').status, 0);
+    const marks = JSON.parse(readFileSync(markerFile(), 'utf8'));
+    assert.equal(marks.deslop.note, 'removed two stray logs');
+    assert.match(marks.deslop.tree, /^[0-9a-f]{40}$/);
+    assert.ok(Date.parse(marks.deslop.at));
+    assert.equal(marks['no-comments'], undefined);
+    spawnSync('node', [READY, 'off'], { cwd: repo, env: { ...process.env, CLAUDE_CODE_SESSION_ID: sid } });
+    assert.ok(!existsSync(markerFile()), 'off removes the marker');
+  });
+});
+
 describe('a step that checked nothing', () => {
+  // These test the step runner, not the pstack evidence step.
+  before(() => { process.env.GATE_PSTACK = 'off'; });
+  after(() => { delete process.env.GATE_PSTACK; });
   // A gate whose one step prints out.txt and exits 0.
   const run = (text) => {
     const sid = session();

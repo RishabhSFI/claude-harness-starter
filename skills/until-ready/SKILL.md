@@ -64,6 +64,26 @@ For a UI change, first check it at 375px and 390px wide: walk the changed
 flows end to end, take phone screenshots for the PR, and fix sideways scroll,
 tap targets under 44px and hover-only controls.
 
+Before you end the turn, run the `pstack:deslop` and `pstack:no-comments`
+skills on the diff, fix what they find, then record each:
+
+```bash
+node ~/Projects/claude-harness/gate/until-ready.mjs ran deslop "<what it found or changed>"
+node ~/Projects/claude-harness/gate/until-ready.mjs ran no-comments "<what it found or changed>"
+```
+
+The hook checks this after the project's checks pass, as the step "pstack
+evidence". It needs a `Skill` call for each in the session transcript
+(subagents included) and a record made after that call. The record holds a
+fingerprint of the working tree, so any file changed afterwards means running
+both again. It fails like any other step. Delegate code-writing to
+`pstack:poteto-agent` subagents, never `general-purpose`. The PR body carries
+a "## pstack checklist" with five ticked items (`poteto-mode loaded`,
+`Design: ...`, `deslop: ...`, `no-comments: ...`, `Independent review:
+<reviewer>, <model>`), and `cos.mjs pr-check` fails a body without it.
+
+Workers never set `GATE_PSTACK=off`; it is only the Codex gate's switch.
+
 The Stop hook runs the project's checks. It can take a few minutes.
 
 - **It fails:** don't edit the check scripts or tests, skip a test or loosen
