@@ -3,6 +3,7 @@
 import { closeSync, mkdirSync, openSync, readFileSync, readSync, fstatSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { writeStateNote } from './state-note.mjs';
 
 // A chat starts at 85k-123k tokens in the desktop app (system prompt, tools, skills), so the warning
 // measures growth over the chat's own first reply. The backstop covers a chat whose baseline is unknown.
@@ -61,11 +62,12 @@ export function firstHistory(transcriptPath) {
 
 export const defaultStateDir = () => process.env.COS_SIZE_STATE_DIR || join(homedir(), '.claude', 'size-warned');
 
-export function sizeMessage(tokens, baseline = null, hub = false) {
+export function sizeMessage(tokens, baseline = null, hub = false, note = null) {
   const total = `about ${Math.round(tokens / 1000)}k tokens`;
   const grown = baseline === null ? total : `${total}, up ${Math.round((tokens - baseline) / 1000)}k from ${Math.round(baseline / 1000)}k when it started`;
   if (hub) return `This hub chat's history is ${grown}, and every worker note makes it re-read all of it. Write the handoff (what is in flight, branches, next step) to reports/cos-handoff-<date>.md and the wiki, then keep working in this chat. It is the one permanent hub: never start another hub, because each one adds a top-level group to the owner's sidebar. The app compacts this chat on its own.`;
-  return `This chat's history is ${grown}, and every reply re-reads all of it. Before doing more, write your state (goal, branch, what's done, next step) to the project's wiki page or the notes folder, then keep working in this same chat. The app compacts it on its own. Never end your turn because of this warning.`;
+  const noted = note ? `State note written to ${note}: read it, fix what is wrong, then keep working in this same chat.` : "Write your state (goal, branch, what's done, next step) to the project's wiki page or the notes folder, then keep working in this same chat.";
+  return `This chat's history is ${grown}, and every reply re-reads all of it. ${noted} The app compacts it on its own. Never end your turn because of this warning.`;
 }
 
 /** The message to inject, or null. Warns at GROWTH_WARN over the chat's first reply (re-based when compaction shrinks it) (BACKSTOP when that is unknown), then again each REWARN_STEP above the last warning. */
@@ -93,5 +95,6 @@ export function sizeWarning({ transcriptPath, sessionId, stateDir = defaultState
     mkdirSync(stateDir, { recursive: true });
     writeFileSync(marker, String(tokens));
   } catch {}
-  return sizeMessage(tokens, baseline, hub);
+  const note = hub ? null : writeStateNote({ transcriptPath, sessionId, tokens, dir: !process.env.COS_NOTES_DIR && stateDir !== defaultStateDir() ? join(stateDir, 'notes') : undefined });
+  return sizeMessage(tokens, baseline, hub, note);
 }

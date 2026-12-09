@@ -457,6 +457,15 @@ describe('vercel', () => {
     blocks('vercel curl /api', inLinked, /get_access_to_vercel_url/);
     for (const c of ['vercel ls', 'vercel inspect x', 'curl https://example.com/api', 'npx vercel ls', 'vercel --scope team ls']) allows(c, inLinked);
   });
+  test('the test queue wrapper does not hide the command it runs', () => {
+    const Q = 'node ~/Projects/claude-harness/gate/queue.mjs run --';
+    blocks(`${Q} vercel curl /api`, inLinked, /Protection Bypass/);
+    blocks(`HARNESS_QUEUE_SLOTS=2 ${Q} npx vercel curl /api`, inLinked, /Protection Bypass/);
+    blocks('node ~/Projects/claude-harness/gate/queue.mjs run vercel curl /api -- x', inLinked, /Protection Bypass/);
+    blocks('node -- ~/Projects/claude-harness/gate/queue.mjs run -- vercel curl /api', inLinked, /Protection Bypass/);
+    blocks('node --no-warnings ~/Projects/claude-harness/gate/queue.mjs run -- vercel curl /api', inLinked, /Protection Bypass/);
+    allows(`${Q} npm test`, inLinked);
+  });
   test('the third review: setup flows, shell syntax, monorepo scripts, unlink-then-deploy', () => {
     const plain = { cwd: join(tmp, 'plain') };
     for (const c of ['pull --yes', 'dev --yes', 'build --yes', 'git disconnect', 'env ls']) blocks(`vercel ${c}`, plain, NEW);

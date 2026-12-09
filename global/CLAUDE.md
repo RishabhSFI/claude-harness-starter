@@ -24,6 +24,9 @@
 - **Build with pstack.** For anything beyond a one-line change, load the
   pstack:poteto-mode skill and follow its playbook: design first, delegated
   build, independent review before the PR.
+- **Advisor checks.** Sonnet/Haiku workers start with `claude --advisor opus`.
+  Consult it before a plan locks, after the same error twice, and before done
+  (pstack review covers two). Haiku helpers: `reader` (reads), `test-runner` (runs tests through the queue).
 - **Spend usage where it counts.**
   - One task per session. When a task ends in a PR, it's done; new work goes
     to a fresh session with a short brief, and the project's wiki page

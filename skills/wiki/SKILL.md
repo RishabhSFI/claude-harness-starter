@@ -1,6 +1,6 @@
 ---
 name: wiki
-description: The owner's project wiki, which carries facts between chats. Use to look up what was decided, who someone is, what a term means, or which tools a project uses ("what did we decide about X", "who is Y", "what does Z mean"), to file a report or chat notes into it ("add this to the wiki", "ingest this"), to update a project's page after work lands, or to check the wiki's health.
+description: The owner's project wiki: look up past decisions, people and terms, file reports or notes, update project pages after work lands.
 ---
 
 # Project wiki

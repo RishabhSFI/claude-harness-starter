@@ -20,6 +20,7 @@ Enforcer kinds: **hook** (Claude Code runs it; a block stops the tool call),
 | Every feature works fully on a phone (375 and 390, screenshots in the PR) | `pr-check` `phone-shots` line, FLAG only: it never blocks | check, warn only |
 | Loop until ready | `gate/qa-gate.mjs` Stop hook, once `/until-ready` is on; nothing turns it on | hook, opt-in |
 | Build with pstack | the pstack SessionStart hook injects the mandate; nothing checks it was followed | hook, warn only |
+| Advisor checks: Sonnet/Haiku workers start with `--advisor opus` | nothing; the hub adds the flag when it starts workers | nothing |
 | Spend usage where it counts: one task per session | nothing | nothing |
 | Write state down at ~80k tokens of growth | `size-guard.mjs` via `cos.mjs hook` warns once | hook, warn only |
 | Big reads and chat history go to `reader` / `history-reader` | nothing | nothing |

@@ -1,6 +1,6 @@
 ---
 name: cos
-description: Chief of Staff. One hub chat that reviews every project the owner works on and runs work in them through per-project sessions on pstack. Use for /cos, "chief of staff", "where do my projects stand", "status of everything", "what needs me", "tell <project> to ...", "have <project> do ...", "start a new project", or any request that names one of the owner's projects from the hub session.
+description: Chief of Staff hub: reviews all projects and runs per-project sessions; for /cos, "status of everything", "tell <project> to ...", "start a new project".
 ---
 
 # Chief of Staff

@@ -52,6 +52,12 @@ questions in the report, with a marked blank in the work.
 The gate checks code, not looks: when the work changes what people see,
 look at it in the browser pane at 1440px and 375px before ending a turn. Commit as you go on the task branch.
 
+The gate runs through a machine-wide queue, so many sessions don't run tests
+at once. If the queue is busy for 8 minutes the hook says "queue busy, retry":
+end your turn again. For your own heavy runs use
+`node ~/Projects/claude-harness/gate/queue.mjs run -- <cmd>`; `queue.mjs
+status` shows who holds the slots and who waits.
+
 ## 4. End your turn
 
 For a UI change, first check it at 375px and 390px wide: walk the changed

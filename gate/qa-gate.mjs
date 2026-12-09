@@ -12,6 +12,7 @@
 // ~/Projects/claude-harness/gate/security-audit.mjs" } (see security-audit.mjs).
 // Put it last: it can take 10 minutes of the hook's 30.
 // "serve" and "qa" are optional: QA runs against the served local build.
+// The run waits in a machine-wide queue (queue.mjs); steps see HARNESS_QUEUE_HELD=1.
 // "rules" are project rules for the task (files not to touch, what not to run).
 //
 // The gate is per session: state lives in <main checkout>/.claude/loop/
@@ -24,6 +25,7 @@ import { homedir, tmpdir } from "node:os";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:net";
 import { dirname, join, resolve } from "node:path";
+import { QueueTimeout, heldEnv, withSlot } from "./queue.mjs";
 
 const input = JSON.parse(readFileSync(0, "utf8") || "{}");
 const here = input.cwd || process.env.CLAUDE_PROJECT_DIR || process.cwd();
@@ -81,7 +83,7 @@ if (!existsSync(configFile)) {
 }
 const config = JSON.parse(readFileSync(configFile, "utf8"));
 // "{random}" in an env value becomes a fresh secret each run (throwaway logins).
-const env = { ...process.env };
+const env = { ...process.env, ...heldEnv };
 for (const [k, v] of Object.entries(config.env || {})) env[k] = String(v).replaceAll("{random}", () => randomBytes(12).toString("hex"));
 const max = state.max || config.tries || 5;
 const tail = (text, n = 40) => text.trim().split("\n").slice(-n).join("\n");
@@ -160,12 +162,25 @@ async function qa() {
 const steps = (config.steps || []).map((s) => [s.name, () => sh(s.run)]);
 if (config.qa) steps.push([`QA (${config.qa})`, qa]);
 
+// The whole run holds one machine-wide slot (gate/queue.mjs). The hook gets
+// 1800s, so wait at most 8 min; past that, ask Claude to end its turn again
+// (no attempt used) instead of running beside everyone else. After 3 such
+// retries in a row, run without a slot: a stuck queue must not loop forever.
 let failed = null;
 let summary = "";
-for (const [name, run] of steps) {
-  const r = await run();
-  if (!r.ok) { failed = { name, out: r.out }; break; }
-  summary = tail(r.out, 8);
+try {
+  await withSlot(async () => {
+    for (const [name, run] of steps) {
+      const r = await run();
+      if (!r.ok) { failed = { name, out: r.out }; break; }
+      summary = tail(r.out, 8);
+    }
+  }, { name: `gate ${dir}`, dir, timeoutMs: 8 * 60_000, onTimeout: (state.queueRetries || 0) >= 3 ? "run" : "fail" });
+  state.queueRetries = 0;
+} catch (e) {
+  if (!(e instanceof QueueTimeout)) throw e;
+  state.queueRetries = (state.queueRetries || 0) + 1;
+  block(`Gate: queue busy, retry. Other sessions held every test slot for 8 minutes (\`node ~/Projects/claude-harness/gate/queue.mjs status\` shows who). Nothing was run and no try was used. End your turn again and the gate retries.`);
 }
 
 state.attempts = (state.attempts || 0) + 1;

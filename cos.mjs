@@ -10,7 +10,7 @@ import { uptimeWarningOn } from './uptime.mjs';
 import { scopeStatus } from './scope-check.mjs';
 import { runTool } from './cos-tools.mjs';
 import { runAutoMerge, runMarker, runSweep } from './pr-sweep.mjs';
-import { sizeWarning } from './size-guard.mjs';
+import { defaultStateDir, sizeWarning } from './size-guard.mjs';
 import { baseRefOf, hasOpenWork, inspectWorktree, linkedWorktrees, removeWorktree, staleReason } from './worktrees.mjs';
 import { costFlags, parseOps } from './ops.mjs';
 import { findProject, readyLines, readyOk, renderReady } from './ready.mjs';
@@ -1106,10 +1106,24 @@ function routeNote(projects, flags, prompt, cwd) {
   const routed = bestProject(scores);
   if (!routed || routed.id === own?.id) return null;
   if (own && scores.find((s) => s.project.id === own.id).score > 0) return null;
-  return (
-    `This message looks like ${routed.name} work (${routed.checkouts[0]}), but this session is in ${own?.name ?? basename(here)}. ` +
-    'Before doing anything, tell the owner and offer to switch folders (change_directory) or start a session there.'
-  );
+  return {
+    id: routed.id,
+    text:
+      `This message looks like ${routed.name} work (${routed.checkouts[0]}), but this session is in ${own?.name ?? basename(here)}. ` +
+      'Before doing anything, tell the owner and offer to switch folders (change_directory) or start a session there.',
+  };
+}
+
+/** The route note, but only once per session for the same project: a marker file records what was already said. */
+function routeNoteOnce(projects, flags, prompt, cwd, sessionId) {
+  const note = routeNote(projects, flags, prompt, cwd);
+  if (!note) return null;
+  if (!/^[\w.-]+$/.test(String(sessionId ?? ''))) return note.text;
+  const dir = join(defaultStateDir(), 'route');
+  const marker = join(dir, String(sessionId));
+  try { if (readFileSync(marker, 'utf8') === note.id) return null; } catch {}
+  try { mkdirSync(dir, { recursive: true }); writeFileSync(marker, note.id); } catch {}
+  return note.text;
 }
 
 // The hub is the session started in the harness folder itself, not a worktree under it.
@@ -1124,7 +1138,7 @@ function cmdHook(projects, flags) {
   try {
     notes.push(sizeWarning({ transcriptPath: input.transcript_path, sessionId: input.session_id, hub: isHubCwd(cwd) }));
   } catch {}
-  if (typeof prompt === 'string' && typeof cwd === 'string') notes.push(routeNote(projects, flags, prompt, cwd));
+  if (typeof prompt === 'string' && typeof cwd === 'string') notes.push(routeNoteOnce(projects, flags, prompt, cwd, input.session_id));
   const out = notes.filter(Boolean).join('\n\n');
   if (out) console.log(out);
 }
@@ -1185,6 +1199,21 @@ function main() {
     return;
   }
 
+  if (command === 'ctx') {
+    import('./ctx.mjs').then((m) => m.main(rest));
+    return;
+  }
+
+  if (command === 'hindex') {
+    import('./history-index.mjs').then((m) => m.main(rest));
+    return;
+  }
+
+  if (command === 'startup') {
+    import('./startup-size.mjs').then((m) => m.main(rest));
+    return;
+  }
+
   if (command === 'mc') {
     if (!existsSync(join(SELF_DIR, 'mc', 'server.mjs'))) {
       console.log('Mission control is not included in this install.');
@@ -1205,7 +1234,7 @@ function main() {
 
   const commands = { status: cmdStatus, worktrees: cmdWorktrees, route: cmdRoute, ready: cmdReady, secrets: cmdSecrets, paused: cmdPaused, ff: cmdFf };
   if (!commands[command]) {
-    console.error('usage: cos.mjs status [--json] [--no-gh] [--cached-secrets] [--full] | worktrees [--json] [--remove] | usage [--hours 48] [--growth 80000 | --cap <tokens>] [--projects-dir <dir>] [--reads] | new <slug> --what "..." | add <folder> | ready <project id or alias> | secrets [--json | --write-page] | retire <id> | route "<text>" [--json] | ff <folder> <sync-branch> <target-branch> [--json] | pr-check <owner/repo#N | N> [-R repo] | pr-sweep [--json] [--project <id>] | pr-marker review|steward ... | pr-automerge <owner/repo#N> [--dry-run] | stop-rule --all <pct> --fable <pct> [--five-hour <pct>] [--now <ISO time>] [--workers N] | rate --start-all A --start-fable B --now-all C --now-fable D --worker-hours H | cap --working N [--want W] | worker-model <role> | learned | paused [--json] [--due] [--mark <sessionId> [--paused-at <iso>]] | hook | init | update [--check] [--adopt] [--from <url>] | publish-starter [--to <url>] [--dry-run] | publish-codex-starter [--to <url>] [--dry-run]   (--registry <path>)');
+    console.error('usage: cos.mjs status [--json] [--no-gh] [--cached-secrets] [--full] | worktrees [--json] [--remove] | ctx [--session <id>|--transcript <path>] [--json] | hindex [build|find <words>|show <id>] | startup [--json] | usage [--hours 48] [--growth 80000 | --cap <tokens>] [--projects-dir <dir>] [--reads] | new <slug> --what "..." | add <folder> | ready <project id or alias> | secrets [--json | --write-page] | retire <id> | route "<text>" [--json] | ff <folder> <sync-branch> <target-branch> [--json] | pr-check <owner/repo#N | N> [-R repo] | pr-sweep [--json] [--project <id>] | pr-marker review|steward ... | pr-automerge <owner/repo#N> [--dry-run] | stop-rule --all <pct> --fable <pct> [--five-hour <pct>] [--now <ISO time>] [--workers N] | rate --start-all A --start-fable B --now-all C --now-fable D --worker-hours H | cap --working N [--want W] | worker-model <role> | learned | paused [--json] [--due] [--mark <sessionId> [--paused-at <iso>]] | hook | init | update [--check] [--adopt] [--from <url>] | publish-starter [--to <url>] [--dry-run] | publish-codex-starter [--to <url>] [--dry-run]   (--registry <path>)');
     process.exitCode = 2;
     return;
   }

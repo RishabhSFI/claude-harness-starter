@@ -1,5 +1,5 @@
 #!/bin/sh
-# Links the cos, wiki, until-ready, security-audit, scope-review and roblox-economist skills, the history-reader, reader, cfo-reviewer and pass-reviewer agents and global CLAUDE.md into ~/.claude and
+# Links the cos, wiki, until-ready, security-audit, scope-review and roblox-economist skills, the history-reader, test-runner, reader, cfo-reviewer and pass-reviewer agents and global CLAUDE.md into ~/.claude and
 # registers the hooks: the wrong-folder and chat-size warning (UserPromptSubmit), the
 # until-ready gate (Stop) and the push/gh/merge walls (PreToolUse on Bash), and sets CLAUDE_CODE_AUTO_COMPACT_WINDOW=300000 in settings.json env when unset. Safe to rerun. Pass --dry-run to only print actions.
 set -eu
@@ -65,6 +65,7 @@ for d in "$HARNESS"/skills/vendor/emilkowalski/*/; do
   link "$HARNESS/skills/vendor/emilkowalski/$n" "$CLAUDE_DIR/skills/$n" refuse
 done
 link "$HARNESS/agents/history-reader.md" "$CLAUDE_DIR/agents/history-reader.md" refuse
+link "$HARNESS/agents/test-runner.md" "$CLAUDE_DIR/agents/test-runner.md" refuse
 link "$HARNESS/agents/reader.md" "$CLAUDE_DIR/agents/reader.md" refuse
 link "$HARNESS/agents/cfo-reviewer.md" "$CLAUDE_DIR/agents/cfo-reviewer.md" refuse
 link "$HARNESS/agents/pass-reviewer.md" "$CLAUDE_DIR/agents/pass-reviewer.md" refuse

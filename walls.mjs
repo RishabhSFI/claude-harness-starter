@@ -256,6 +256,15 @@ function unwrap(words) {
       i++;
       continue;
     }
+    if (basename(w) === 'node') {
+      // `node [options] .../queue.mjs run [--] cmd`: the command after it is what runs.
+      let j = i + 1;
+      while (j < i + 7 && j < words.length && !(/(^|\/)queue\.mjs$/.test(words[j]) && words[j + 1] === 'run')) j++;
+      if (j < i + 7 && j < words.length) {
+        i = words[j + 2] === '--' ? j + 3 : j + 2;
+        continue;
+      }
+    }
     const valued = WRAPPERS[basename(w)];
     if (!valued) break;
     if (['xargs', 'parallel'].includes(basename(w))) xargs = true;

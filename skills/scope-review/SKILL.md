@@ -1,6 +1,6 @@
 ---
 name: scope-review
-description: Check a deliverable (code PR, doc, artifact, plan, email, report) against the owner's exact words before it reaches the owner. Fails on added scope, invented facts, unanswered dependency questions and contradictions. Every reviewer runs it, code or not, beside the code review. Also defines the "Asked vs delivered" section every worker report and PR carries.
+description: Check a deliverable against the owner's exact words (no added scope or invented facts); defines the "Asked vs delivered" section.
 ---
 
 # Scope review
