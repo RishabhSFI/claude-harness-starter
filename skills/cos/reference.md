@@ -24,11 +24,6 @@ the permanent hub: it works from the handoff, finds workers with
 
 ## Status details
 
-- `node H/cos.mjs status` is compact: worktrees show as a count plus the
-  ones with unmerged work, uncommitted files or an open PR; `--full` lists
-  every worktree. `node H/cos.mjs worktrees` lists stale worktrees (merged or
-  gone from the remote, nothing uncommitted) and removes them only with
-  `--remove`.
 - Missing required secrets (declared per project in `projects.json` as
   `secrets`) show under Needs you; `node H/cos.mjs secrets` lists them all
   with the command that adds each.
@@ -72,21 +67,8 @@ the permanent hub: it works from the handoff, finds workers with
 The repos are squash-only, so bringing `main` into a long-lived branch can't
 be a merge. Instead: a worker builds a sync branch from `origin/<branch>`
 with main merged in, and opens no PR. Then run `node H/cos.mjs ff <checkout>
-<sync-branch> <branch>`. It refuses unless `<branch>` is an ancestor of the
-sync branch, the sync branch's checks are readable and none failing or
-pending, and (when `<branch>` is public) at least one check ran. It prints
-the one command for the owner: it fetches, stops if `origin/<sync>` is no
-longer the commit it checked, then runs `git push origin
-refs/remotes/origin/<sync>:refs/heads/<branch>`. With no checks and a private
-target it still prints the command, with a "No checks ran" note. It says when
-that branch is public, which makes it a go-live step. Labels like
+<sync-branch> <branch>` and give the owner the command it prints. Labels like
 `migration-order-ok` are blocked as a CI bypass; use `ff`, not a label.
-
-## Retired projects
-
-`node H/cos.mjs retire <id>` moves the project to `retired` in
-`projects.json` with the date, so status and routing stop listing it. Its wiki page stays. Rerunning it is harmless. To bring one back,
-edit `projects.json` by hand.
 
 ## New projects
 
@@ -128,20 +110,14 @@ asks "what did I miss", read the latest one first.
 
 ## pr-check in a repo with no CI
 
-`pr-check` fails a PR with no checks reported, because missing is not a pass.
-For a repo that has no CI at all (status already lists its PRs as mergeable),
-rerun with `--allow-no-checks`; the other lines still apply. Don't drop such a
-PR from the merge batch for this alone.
+For a repo with no CI at all, `pr-check` says to rerun with
+`--allow-no-checks`. Don't drop such a PR from the merge batch for this alone.
 
 ## Optional settings
 
 `cos.config.json` next to `cos.mjs` (copy `cos.config.example.json`; the real
-file is gitignored) holds optional settings. Absent means today's behaviour.
-- `maxWorkers` (default 3), read by `node H/cos.mjs cap --working N`.
-- `roleModels` and `workerModelAfterStart` (default null: never switch),
-  read by `node H/cos.mjs worker-model <role>`.
-- `stopAllModels` 85, `stopFable` 90, `hardStop` 95, `softStopBefore` (compared with `stop-rule --now <ISO time>`, default the current time), and
-  `targetLow`/`targetHigh` 90/97, read by `stop-rule` and `rate`.
+file is gitignored) holds optional settings. `DEFAULT_CONFIG` in
+`H/cos-tools.mjs` lists each one with its default.
 
 ## PR steward
 
@@ -156,23 +132,11 @@ repo owner's login (`cos.mjs pr-marker`, review markers signed with a per-instal
 key in `~/.claude/harness-steward.key`, which walls.mjs keeps casual commands away from; any session on this Mac can still run pr-marker); a
 review counts for its own commit, and with no key nothing auto-merges.
 
-`pr-check` prints `tier` and `auto-merge`. Eligible means: tier routine (docs
-only, or under 150 changed lines with no auth, money, migration/DB, secrets,
-deletion, merge-logic, CI or deploy path); base branch listed as not public in
-`projects.json` (undeclared counts as public); every pr-check step passing;
-clean code and scope review of the latest commit; mergeable, not a draft, no
-open owner questions; not the harness's own repo. A project may tighten this
-with `approval` in `projects.json` (`autoMerge`, `routineMaxLines` up to 150,
-`riskyPaths` regexes). The steward merges only through `cos.mjs pr-automerge <owner/repo#N>`, which
-re-checks and pins the merge to the reviewed head. `walls.mjs` also allows a
-Bash `HARNESS_AUTOMERGE=1 gh pr merge <n> -R <origin> --squash --delete-branch
---match-head-commit <sha>` only when pr-check shows eligible for that sha; a
-plain `gh pr merge` (the hub's, after the owner's yes) is not stopped by
-walls beyond pr-check PASS, so the steward prompt forbids it.
+`pr-check` prints `tier` and `auto-merge`. A project may tighten auto-merge
+with `approval` in `projects.json` (`resolveApproval` in `H/pr-policy.mjs`
+reads it). The steward merges only through
+`cos.mjs pr-automerge <owner/repo#N>`, which re-checks and pins the merge to
+the reviewed head. A plain `gh pr merge` (the hub's, after the owner's yes)
+is stopped by walls only until pr-check passes, so the steward prompt
+forbids it.
 Every other merge is the hub's, after the owner's yes.
-
-## Questions about the past
-
-"What did we decide about X", "who is Y", "what does Z mean": if the wiki
-doesn't know, look in chats or the project, then add what you found to the
-wiki.

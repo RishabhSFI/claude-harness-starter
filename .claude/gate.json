@@ -17,6 +17,10 @@
       "run": "node wiki.mjs lint"
     },
     {
+      "name": "starter leak scan",
+      "run": "if [ -f make-starter.mjs ]; then node make-starter.mjs --scan; fi"
+    },
+    {
       "name": "security audit",
       "run": "node gate/security-audit.mjs"
     }

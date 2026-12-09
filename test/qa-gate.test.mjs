@@ -166,3 +166,31 @@ describe('gate loop convergence', () => {
     assert.ok(!existsSync(dead));
   });
 });
+
+describe('a step that checked nothing', () => {
+  // A gate whose one step prints out.txt and exits 0.
+  const run = (text) => {
+    const sid = session();
+    writeFileSync(join(repo, '.claude', 'gate.json'), JSON.stringify({ steps: [{ name: 'tests', run: 'cat out.txt' }] }));
+    output(text);
+    return stop(sid);
+  };
+
+  test('fails when the runner reports zero tests or zero files', () => {
+    for (const text of ['ℹ tests 0\nℹ pass 0\n', '# tests 0\n', '\x1b[34mℹ tests 0\x1b[39m\n', 'Ran 0 tests in 0.000s\n\nOK\n', '===== no tests ran in 0.01s =====\n', 'No test files found, exiting with code 0\n', 'Tests:       0 total\n', '  0 passing (2ms)\n', 'checked 0 files\n', 'OK: 0 files checked\n', '0 passed, 0 failed\n', 'warning: No Python files found under the given path(s)\n', '      Tests  no tests\n', 'No tests found\n']) {
+      assert.match(run(text), /checked nothing/, JSON.stringify(text));
+    }
+  });
+
+  test('passes when something ran', () => {
+    for (const text of ['ℹ tests 10\nℹ fail 0\n', 'Ran 3 tests in 0.1s\n', '  10 passing (2ms)\n  0 failing\n', 'checked 40 files, 0 findings\n', 'collected 0 items / 2 deselected / 2 selected\n', 'No test found for this patient\n', '10 passed, 0 failed\n', 'ok 1 - shows "No tests found" for an empty folder\n', '']) {
+      assert.match(run(text), /Gate passed/, JSON.stringify(text));
+    }
+  });
+
+  test('a real node --test run over no tests fails', () => {
+    const sid = session();
+    writeFileSync(join(repo, '.claude', 'gate.json'), JSON.stringify({ steps: [{ name: 'tests', run: 'env -u NODE_TEST_CONTEXT node --test "none-*.test.mjs"' }] }));
+    assert.match(stop(sid), /checked nothing/);
+  });
+});

@@ -9,13 +9,16 @@
 //      project that is not live yet, the flag is accepted only when `cos.mjs ready <project>` passes; live projects are report only.
 //   5. Commands that upgrade a plan, add billing or create a paid resource on a service the projects use (vercel, GitHub
 //      billing) need HARNESS_OWNER_SPEND=1 on that one command, set by the hub after the owner says yes in chat.
+//   6. `git push` (git aliases read first) or a `gh api` write (merges, refs, contents, GraphQL ref and commit mutations) to a
+//      branch projects.json declares public needs HARNESS_OWNER_PUSH=1 on that one command, set the same way; `gh api` calls
+//      that merge a PR, and GraphQL the wall can't read, are refused, so every PR merge goes through rule 3.
 // Any error of its own lets the command through (exit 0, no output), so a bug here never blocks all Bash.
 import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { goLiveBlockMessage, goLiveVerdict } from './ready.mjs';
+import { goLiveBlockMessage, goLiveVerdict, projectForFolder } from './ready.mjs';
 
 const HARNESS = dirname(fileURLToPath(import.meta.url));
 
@@ -226,6 +229,7 @@ const WRAPPERS = {
   dotenv: ['-e', '-p', '--path', '-c'],
   'env-cmd': ['-f', '-e'],
   xargs: ['-I', '-J', '-L', '-n', '-P', '-R', '-s', '-S', '-d', '-E', '-a'],
+  parallel: ['-I', '-j', '-n', '-P', '-S', '-a'],
   timeout: ['-s', '--signal', '-k', '--kill-after'],
 };
 // Shell syntax that can stand before the command it runs: `if x; then vercel ...; fi`, `{ vercel ...; }`, `! vercel ...`.
@@ -233,11 +237,12 @@ const SHELL_WORDS = new Set(['{', '}', '!', 'if', 'then', 'else', 'elif', 'do', 
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'csh', 'tcsh', 'fish']);
 const REMOTE_CONFIG = /^(remote\.|url\.|branch\.[^=]*\.(remote|pushremote)=)/i;
 
-/** Drops `FOO=1`, `env`, `sudo`, `timeout 30` and similar prefixes. Returns {env, words}. */
+/** Drops `FOO=1`, `env`, `sudo`, `timeout 30` and similar prefixes. Returns {env, words}; xargs is true when xargs or parallel adds arguments the wall can't see. */
 function unwrap(words) {
   const env = {};
   let chdir = null;
   let inner = null;
+  let xargs = false;
   let i = 0;
   while (i < words.length) {
     const w = words[i];
@@ -252,6 +257,7 @@ function unwrap(words) {
     }
     const valued = WRAPPERS[basename(w)];
     if (!valued) break;
+    if (['xargs', 'parallel'].includes(basename(w))) xargs = true;
     for (i++; i < words.length && words[i].startsWith('-'); i++) {
       const isEnvSudo = ['env', 'sudo'].includes(basename(w));
       const attached = words[i].match(/^--chdir=(.*)$/) ?? (isEnvSudo ? words[i].match(/^-[CD](.+)$/) : null);
@@ -270,7 +276,7 @@ function unwrap(words) {
       i += 2;
     }
   }
-  return { env, words: words.slice(i), chdir, inner };
+  return { env, words: words.slice(i), chdir, inner, xargs };
 }
 
 /** `owner/repo` (lowercase) from `[HOST/]OWNER/REPO`, a github URL or an scp-style remote; null otherwise. */
@@ -329,6 +335,18 @@ export const realDeps = {
     }
   },
   branch: (cwd) => git(cwd, ['symbolic-ref', '--quiet', '--short', 'HEAD']),
+  branchExists: (cwd, name) => git(cwd, ['rev-parse', '--verify', '--quiet', `refs/heads/${name}`]) !== null,
+  configAll: (cwd, key) => git(cwd, ['config', '--get-all', key])?.split('\n') ?? [],
+  // The main checkout of a linked worktree, which may sit outside the folder the registry lists.
+  mainCheckout: (cwd) => {
+    const common = git(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+    return common ? dirname(common) : null;
+  },
+  defaultBranch: (cwd) => git(cwd, ['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'])?.replace(/^origin\//, '') ?? null,
+  registry: () => {
+    if (!loadRegistry) throw registryLoadError ?? new Error('registry loader missing');
+    return loadRegistry(join(HARNESS, 'projects.json'));
+  },
   prCheck: (ref) => {
     const r = spawnSync(process.execPath, [join(HARNESS, 'cos.mjs'), 'pr-check', ref], { encoding: 'utf8', timeout: 60_000 });
     return { code: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}`, error: r.error?.message };
@@ -419,6 +437,213 @@ function checkGit(args, cwd, deps) {
   return `\`git push ${remote}\` pushes to the "${remote}" remote. Push only to origin, never to another remote such as someone else's upstream: \`git push origin <branch>\`.`;
 }
 
+// ---- git aliases ----
+
+// Builtins git runs before it looks for an alias of the same name; skipping them saves a `git config` call.
+const GIT_BUILTINS = new Set(['add', 'branch', 'checkout', 'cherry-pick', 'clean', 'clone', 'commit', 'config', 'describe', 'diff', 'fetch', 'grep', 'init', 'log', 'ls-files', 'merge', 'mv', 'pull', 'push', 'rebase', 'remote', 'reset', 'restore', 'rev-parse', 'rm', 'send-pack', 'show', 'stash', 'status', 'switch', 'symbolic-ref', 'tag', 'worktree']);
+const CONFIG_VALUE = new Set(['-f', '--file', '--blob', '--type', '--default', '--comment', '--value']);
+const CONFIG_VERBS = new Set(['set', 'unset', 'get', 'list', 'edit', 'rename-section', 'remove-section', 'get-color', 'get-colorbool']);
+const UNREADABLE_ALIAS = (sub) => `\`git ${sub}\` runs an alias set from a variable or substitution, which the wall can't read. Run the git command it stands for by its plain name.`;
+
+/** Aliases set by `git config alias.x ...` earlier on the line, which `git config --get` can't see yet. null means unreadable. */
+let lineAliases = new Map();
+
+/**
+ * Replaces a git alias with what it runs, as git does: `-c alias.x=...` first, then this line's `git config`, then the
+ * repo's config. Returns {args}, {shell} for a `!` alias, or {refuse}.
+ */
+function expandAlias(args, dir, deps) {
+  for (let hops = 0; hops < 10; hops++) {
+    const inline = new Map();
+    let i = 0;
+    for (; i < args.length && args[i].startsWith('-'); i++) {
+      const a = args[i];
+      if (a === '-c') {
+        const set = (args[++i] ?? '').match(/^alias\.([^=]+)=([\s\S]*)$/i);
+        if (set) inline.set(set[1].toLowerCase(), set[2]);
+      } else if (a === '--config-env' || a.startsWith('--config-env=')) {
+        // The value comes from an environment variable.
+        const key = (a === '--config-env' ? (args[++i] ?? '') : a.slice(13)).match(/^alias\.([^=]+)=/i);
+        if (key) inline.set(key[1].toLowerCase(), null);
+      } else if (GIT_GLOBAL_VALUE.has(a)) i++;
+    }
+    const sub = args[i];
+    if (!sub || GIT_BUILTINS.has(sub)) return { args };
+    const name = sub.toLowerCase();
+    let value;
+    if (inline.has(name)) value = inline.get(name);
+    else if (lineAliases.has(name)) value = lineAliases.get(name);
+    else value = deps.config(parseGit(args, dir).dir ?? dir, `alias.${name}`) ?? undefined;
+    if (value === null) return { refuse: UNREADABLE_ALIAS(sub) };
+    if (!value) return { args };
+    // git appends the words after the alias to a `!` command, so they are checked with it.
+    if (value.startsWith('!')) return { shell: [value.slice(1), ...args.slice(i + 1).map((w) => `'${w.replace(/'/g, `'\\''`)}'`)].join(' ') };
+    const words = splitCommands(value)[0] ?? [];
+    args = [...args.slice(0, i), ...words, ...args.slice(i + 1)];
+  }
+  return { args };
+}
+
+/** Records `git config [set] alias.x value` for later commands on the line. @returns {string | null} a refusal for a key the wall can't read */
+function noteAliasConfig(rest) {
+  const positionals = [];
+  for (let j = 0; j < rest.length; j++) {
+    if (CONFIG_VALUE.has(rest[j])) j++;
+    else if (!rest[j].startsWith('-')) positionals.push(rest[j]);
+  }
+  if (CONFIG_VERBS.has(positionals[0])) positionals.shift();
+  const [key, value] = positionals;
+  if (key === undefined) return null;
+  if (/[$`]/.test(key)) return "`git config` sets a key the wall can't read, so it may be an alias or a remote. Write the key out.";
+  const alias = key.match(/^alias\.(.+)$/i);
+  if (alias && value !== undefined) lineAliases.set(alias[1].toLowerCase(), /[$`]/.test(value) ? null : value);
+  return null;
+}
+
+// ---- git push to a public branch ----
+
+/** Skips git's global options. Returns the subcommand, its arguments, the folder it acts on and any `-c push.default`. */
+function parseGit(args, cwd) {
+  let dir = cwd;
+  let pushDefault = null;
+  const move = (to) => {
+    dir = /[$`]/.test(expandHome(to)) || (dir === null && !/^[/~]/.test(expandHome(to))) ? null : resolve(dir ?? '/', expandHome(to));
+  };
+  let i = 0;
+  for (; i < args.length && args[i].startsWith('-'); i++) {
+    const a = args[i];
+    if (a === '-C') move(args[++i] ?? '.');
+    else if (a === '--git-dir') move(args[++i] ?? '.');
+    else if (a.startsWith('--git-dir=')) move(a.slice(10));
+    else if (a === '-c' && /^push\.default=/i.test(args[i + 1] ?? '')) pushDefault = args[++i].slice(13);
+    else if (GIT_GLOBAL_VALUE.has(a)) i++;
+  }
+  return { sub: args[i], rest: args.slice(i + 1), dir, pushDefault };
+}
+
+/**
+ * Which branches may be current after `git switch` / `git checkout` earlier on the same line. null means unknown.
+ * `-b`/`-c`, `switch` and `checkout <an existing branch>` name the new branch for sure; any other bare `checkout x` may be a
+ * file, so the old branch stays possible.
+ */
+function trackSwitch(args, cwd, deps, heads) {
+  const { sub, rest, dir } = parseGit(args, cwd);
+  if (dir === null || (sub !== 'switch' && sub !== 'checkout') || rest.includes('--')) return;
+  const create = rest.findIndex((a) => ['-b', '-B', '-c', '-C', '--orphan', '--create', '--force-create'].includes(a));
+  if (create >= 0) return void heads.set(dir, [rest[create + 1] ?? null]);
+  const named = rest.filter((a) => a === '-' || !a.startsWith('-'));
+  if (named.length !== 1) return;
+  const to = named[0] === '-' || /[$`]/.test(named[0]) ? null : named[0];
+  heads.set(dir, sub === 'switch' || (to && deps.branchExists(dir, to)) ? [to] : [...(heads.get(dir) ?? [deps.branch(dir)]), to]);
+}
+
+/**
+ * The branches projects.json declares public for the repo in `dir`, or for `repo` (owner/repo) when it is named.
+ * Every project's, when the folder or the named repo is unknown (null).
+ */
+function publicBranchesFor(dir, deps, repo) {
+  let projects;
+  try {
+    projects = deps.registry();
+  } catch {
+    return { branches: ['main', 'master'], name: 'this repo (projects.json could not be read)' };
+  }
+  const origin = dir === null ? null : repoOf(deps.originUrl(dir));
+  if (repo === null) dir = null;
+  else if (repo !== undefined && repo !== origin) {
+    const named = projects.filter((p) => p.repos.some((r) => repoOf(r) === repo));
+    return { branches: [...new Set(named.flatMap((p) => p.public?.branches ?? ['main']))], name: named.map((p) => p.name).join(', ') };
+  }
+  let matches = projects;
+  if (dir !== null) {
+    const main = deps.mainCheckout(dir);
+    const found = [projectForFolder(projects, dir), main && projectForFolder(projects, main), ...projects.filter((p) => origin && p.repos.some((r) => repoOf(r) === origin))];
+    matches = [...new Set(found.filter(Boolean))];
+  }
+  // A project with no "public" block counts its default branch as public, as cos.mjs does.
+  const branches = matches.flatMap((p) => p.public?.branches ?? [(dir && deps.defaultBranch(dir)) || 'main']);
+  return { branches: [...new Set(branches)], name: repo === null ? 'a repo named by a variable' : dir === null ? 'a folder named by a variable' : matches.map((p) => p.name).join(', ') };
+}
+
+const PUSH_RULE = 'Push your own branch and open a PR instead: `git push origin HEAD:<your-branch>`, then `gh pr create`. Only the owner can approve a direct push: ask the owner in chat. The hub runs it after their go-ahead, with HARNESS_OWNER_PUSH=1 on that one command.';
+
+const CURRENT_BRANCH_SUB = /^(\$\(|`)\s*git\s+(branch\s+--show-current|rev-parse\s+--abbrev-ref\s+HEAD|symbolic-ref\s+--short\s+HEAD)\s*(\)|`)$/;
+
+/** @returns {string | null} why this `git push` may not run without the owner's go-ahead, or null */
+function checkPublicPush(args, env, cwd, deps, heads) {
+  if (env.HARNESS_OWNER_PUSH === '1') return null;
+  const { sub, rest, dir, pushDefault } = parseGit(args, cwd);
+  if (sub !== 'push') return null;
+  const { branches, name } = publicBranchesFor(dir, deps);
+  if (!branches.length) return null;
+
+  const positionals = [];
+  let repoFlag = false;
+  let everything = null;
+  let tagsOnly = false;
+  let followTags = false;
+  for (let j = 0; j < rest.length; j++) {
+    const a = rest[j];
+    if (a === '--') {
+      positionals.push(...rest.slice(j + 1));
+      break;
+    }
+    if (a === '--repo' || a.startsWith('--repo=')) {
+      repoFlag = true;
+      if (a === '--repo') j++;
+    } else if (PUSH_VALUE.has(a)) j++;
+    // git accepts any unambiguous prefix of a long option.
+    else if (a.length > 3 && ['--all', '--mirror', '--branches'].some((o) => o.startsWith(a))) everything = a;
+    else if (a === '--tags') tagsOnly = true;
+    else if (a === '--follow-tags') followTags = true;
+    else if (!a.startsWith('-')) positionals.push(a);
+  }
+  const deny = (what) => `\`git push\` ${what} (public in ${name}: ${branches.join(', ')}). ${PUSH_RULE}`;
+  if (everything) return deny(`${everything} pushes every branch, public ones included`);
+  if (dir !== null && deps.config(dir, 'remote.origin.mirror') === 'true') return deny('to a mirror remote pushes every branch, public ones included');
+
+  const mode = pushDefault ?? (dir === null ? null : deps.config(dir, 'push.default'));
+  const current = () => (dir === null ? [null] : (heads.get(dir) ?? [deps.branch(dir) ?? undefined]));
+  const upstreamOf = (b) => (['upstream', 'tracking'].includes(mode) && dir !== null && b ? (deps.config(dir, `branch.${b}.merge`) ?? undefined) : undefined);
+  let refspecs = repoFlag ? positionals : positionals.slice(1);
+  const targets = [];
+  if (!refspecs.length) {
+    const configured = dir === null ? [] : deps.configAll(dir, 'remote.origin.push');
+    if (configured.length) refspecs = configured;
+    else if (!tagsOnly || followTags) {
+      if (mode === 'matching') return deny('with push.default=matching pushes every matching branch');
+      for (const b of current()) targets.push(b, upstreamOf(b));
+    }
+  }
+  for (let j = 0; j < refspecs.length; j++) {
+    if (refspecs[j] === 'tag') {
+      j++;
+      continue;
+    }
+    const spec = refspecs[j].replace(/^\+/, '');
+    if (spec.startsWith('^')) continue;
+    if (spec === ':') return deny('":" pushes every matching branch, public ones included');
+    if (CURRENT_BRANCH_SUB.test(spec)) {
+      targets.push(...current());
+      continue;
+    }
+    const colon = spec.lastIndexOf(':');
+    const dst = colon < 0 ? spec : spec.slice(colon + 1) || spec.slice(0, colon);
+    if (dst === 'HEAD' || dst === '@' || CURRENT_BRANCH_SUB.test(dst)) targets.push(...current());
+    else if (/[$`]|\{.*(,|\.\.).*\}/.test(dst)) return deny(`to "${dst}": the wall can't read that branch name, so write it out`);
+    else targets.push(dst, colon < 0 ? upstreamOf(dst) : undefined);
+  }
+  for (const target of targets) {
+    if (target === undefined) continue;
+    if (target === null) return deny("with a branch the wall can't read: name the branch, as in `git push origin <your-branch>`");
+    const branch = target.replace(/^(refs\/)?heads\//, '');
+    const glob = new RegExp(`^${branch.split('*').map((x) => x.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`);
+    const hit = branches.find((b) => glob.test(b) || glob.test(`refs/heads/${b}`));
+    if (hit) return deny(`to ${hit}, a public branch`);
+  }
+  return null;
+}
+
 // ---- gh pr / gh repo ----
 
 // `gh repo` subcommands that don't act on the folder's repo: making a new one, listing, copying someone else's.
@@ -441,9 +666,10 @@ function takeRepoFlag(args) {
 }
 
 /** @returns {string | null} a reason to block, or null */
-function checkGh(all, env, cwd, deps) {
-  const spend = ghSpend(takeRepoFlag(all).rest, env);
-  if (spend) return spend;
+function checkGh(all, env, cwd, deps, command) {
+  const api = parseGhApi(takeRepoFlag(all).rest);
+  const refused = api && (ghSpend(api, env) ?? ghApiMerge(api, cwd, command) ?? ghApiBranchWrite(api, takeRepoFlag(all).repo, env, cwd, deps, command));
+  if (refused) return refused;
   const { repo: flagged, rest: args } = takeRepoFlag(all);
   const group = args[0];
   if (group !== 'pr' && group !== 'repo') return null;
@@ -686,9 +912,8 @@ function vercelSpend(p, sub, second, third) {
   return spends[sub]?.() ?? null;
 }
 
-/** @returns {string | null} a reason to block this `gh ...` call as a billing write, or null */
-function ghSpend(args, env) {
-  if (env.HARNESS_OWNER_SPEND === '1') return null;
+/** The endpoint, HTTP verb and arguments of a `gh api` call, or null for any other gh command. */
+function parseGhApi(args) {
   if (args[0] !== 'api') return null;
   const rest = args.slice(1);
   const valued = new Set(['-X', '--method', '-H', '--header', '-f', '--raw-field', '-F', '--field', '--input', '-q', '--jq', '-t', '--template', '-p', '--preview', '--hostname', '--cache']);
@@ -696,23 +921,161 @@ function ghSpend(args, env) {
   let endpoint = null;
   let method = null;
   let body = false;
+  let input = null;
+  const files = [];
+  const fields = [];
+  const field = (key, value) => {
+    body = true;
+    if (key === '--input') input = value;
+    const from = key === '--input' ? value : ['-F', '--field'].includes(key) ? value.match(/^[^=]*=@(.*)$/)?.[1] : undefined;
+    if (from !== undefined) files.push(from);
+    if (key !== '--input') fields.push({ name: value.split('=')[0], value: value.slice(value.indexOf('=') + 1), file: from });
+  };
   for (let j = 0; j < rest.length; j++) {
     const a = rest[j];
     const eq = a.indexOf('=');
-    const key = a.startsWith('--') && eq > 0 ? a.slice(0, eq) : a;
-    if (['-X', '--method'].includes(key)) method = eq > 0 && a.startsWith('--') ? a.slice(eq + 1) : (rest[++j] ?? '');
-    else if (/^-X./.test(a)) method = a.slice(2);
-    else if (FIELD.has(key)) {
-      body = true;
-      if (!(a.startsWith('--') && eq > 0)) j++;
-    } else if (valued.has(key)) {
-      if (!(a.startsWith('--') && eq > 0)) j++;
-    } else if (!a.startsWith('-') && endpoint === null) endpoint = a;
+    const long = a.startsWith('--') && eq > 0;
+    const key = long ? a.slice(0, eq) : a;
+    const value = () => (long ? a.slice(eq + 1) : (rest[++j] ?? ''));
+    if (['-X', '--method'].includes(key)) method = value();
+    else if (/^-i?X./.test(a)) method = a.slice(a.indexOf('X') + 1).replace(/^=/, '');
+    else if (FIELD.has(key)) field(key, value());
+    else if (/^-[fF]./.test(a)) field(a.slice(0, 2), a.slice(2));
+    else if (valued.has(key)) value();
+    else if (!a.startsWith('-') && endpoint === null) endpoint = a;
   }
-  if (!endpoint || !/\/settings\/billing/i.test(endpoint)) return null;
-  const verb = (method ?? (body ? 'POST' : 'GET')).toUpperCase();
-  if (verb === 'GET') return null;
+  return { endpoint, verb: (method ?? (body ? 'POST' : 'GET')).toUpperCase(), args: rest, files, fields, input };
+}
+
+/** The text of a file gh reads (`@file`, `--input file`), or null when it is stdin or can't be read. */
+const readArg = (f, cwd) => (f === '-' || (cwd === null && !/^[/~]/.test(f)) ? null : readSmall(resolve(cwd ?? '/', expandHome(f))));
+
+/** @returns {string | null} a reason to block this `gh api` call as a billing write, or null */
+function ghSpend({ endpoint, verb }, env) {
+  if (env.HARNESS_OWNER_SPEND === '1') return null;
+  if (!endpoint || verb === 'GET' || !/\/settings\/billing/i.test(endpoint)) return null;
   return `\`gh api ${verb} ${endpoint}\` changes GitHub billing settings (spending limits and budgets). ${SPEND_RULE}`;
+}
+
+const GRAPHQL_MERGE = /\b(mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest|mergeBranch)\b/;
+const USE_PR_MERGE = 'merges without the pr-check requirement. Use `gh pr merge <number> -R <owner/repo>` instead.';
+const isGraphql = (endpoint) => /(^|\/)graphql\/?$/i.test(endpoint.split(/[?#]/)[0]);
+
+/**
+ * Everything a `gh api graphql` call may send: its arguments, the whole line (the query can come from a variable or a
+ * heredoc) and the files it reads. A string when part of it can't be read: stdin, a missing file, a `$(...)` query.
+ */
+function graphqlTexts({ args, files, fields }, cwd, command) {
+  const texts = [...args, command];
+  for (const f of files) {
+    const text = readArg(f, cwd);
+    if (text === null) return f === '-' ? 'stdin' : f;
+    texts.push(text);
+  }
+  const sub = fields.find((f) => f.name === 'query' && f.file === undefined && /\$\(|`/.test(f.value));
+  return sub ? 'a command substitution' : texts;
+}
+
+/** @returns {string | null} a reason to block this `gh api` call as a merge that skips pr-check, or null */
+function ghApiMerge(api, cwd, command) {
+  const { endpoint, verb } = api;
+  if (!endpoint) return null;
+  const path = endpoint.split(/[?#]/)[0];
+  if (verb !== 'GET' && /(^|\/)pulls\/[^/]+\/merge\/?$/i.test(path)) return `\`gh api ${verb} ${endpoint}\` ${USE_PR_MERGE}`;
+  if (!isGraphql(endpoint)) return null;
+  const texts = graphqlTexts(api, cwd, command);
+  if (typeof texts === 'string') return `\`gh api graphql\` reads its query from ${texts}, which the wall can't read, so it may be a merge or a push. Pass the query inline with -f query=..., and merge only with \`gh pr merge\`.`;
+  const hit = texts.map((t) => t.match(GRAPHQL_MERGE)?.[1]).find(Boolean);
+  return hit ? `\`gh api graphql\` with ${hit} ${USE_PR_MERGE}` : null;
+}
+
+// REST endpoints that write a branch: a merge into `base`, a ref create/move/delete, a file commit to `branch`.
+// The owner/repo part is matched loosely, since one variable can stand for both.
+const REST_BRANCH_WRITE = /^repos\/(.+?)\/(merges|git\/refs(?:\/(.+))?|contents\/.+)$/i;
+const GRAPHQL_BRANCH_WRITE = /\b(updateRefs?|createCommitOnBranch)\b/g;
+// A literal string value of a GraphQL argument, also inside JSON (`branchName: \"main\"`).
+const graphqlStrings = (texts, key) => texts.flatMap((t) => [...t.matchAll(new RegExp(`\\b${key}\\s*:\\s*\\\\?"([^"\\\\]+)`, 'g'))].map((m) => m[1]));
+
+/**
+ * The value gh sends for a body field: from `-f/-F name=...`, `-F name=@file` or the JSON of `--input`.
+ * undefined when absent, null when the wall can't read it.
+ */
+function bodyField({ fields, input }, name, cwd) {
+  const f = fields.findLast((x) => x.name === name);
+  if (f) {
+    if (f.file !== undefined) return readArg(f.file, cwd)?.trim() ?? null;
+    return /[$`]/.test(f.value) ? null : f.value;
+  }
+  if (input === null) return undefined;
+  try {
+    const v = JSON.parse(readArg(input, cwd))?.[name];
+    return v === undefined || typeof v === 'string' ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+/** @returns {string | null} why this `gh api` call may not write a public branch without the owner's go-ahead, or null */
+function ghApiBranchWrite(api, repoFlag, env, cwd, deps, command) {
+  if (env.HARNESS_OWNER_PUSH === '1' || !api.endpoint) return null;
+  const { endpoint, verb } = api;
+  const check = (repo, written, what) => {
+    const { branches, name } = publicBranchesFor(cwd, deps, repo);
+    if (!branches.length) return null;
+    const unread = written.length === 0 || written.some((b) => b === null || b === undefined);
+    const hit = written.find((b) => typeof b === 'string' && branches.includes(b.replace(/^(refs\/)?heads\//, '')));
+    if (!unread && !hit) return null;
+    const why = hit ? `writes ${hit.replace(/^(refs\/)?heads\//, '')}, a public branch` : "writes a branch the wall can't read, so it may be a public one: name the branch as a literal";
+    return `\`${what}\` ${why} (public in ${name}: ${branches.join(', ')}). ${PUSH_RULE}`;
+  };
+
+  if (isGraphql(endpoint)) {
+    const texts = graphqlTexts(api, cwd, command);
+    if (typeof texts === 'string') return null; // ghApiMerge refuses it
+    const hits = new Set(texts.flatMap((t) => [...t.matchAll(GRAPHQL_BRANCH_WRITE)].map((m) => m[1])));
+    // updateRef names its ref by node id and updateRefs its repo by node id, so the repo is unknown.
+    if (hits.has('updateRef')) return check(null, [null], 'gh api graphql updateRef');
+    // A `$variable` takes its value from elsewhere (`-f`, `--input` JSON), so no literal in the text says which branch is written.
+    const variables = texts.some((t) => /\$[A-Za-z_]/.test(t));
+    if (hits.has('updateRefs')) {
+      const refs = variables ? [] : graphqlStrings(texts, 'name');
+      const reason = check(null, refs.length ? refs.map((r) => (r.startsWith('refs/tags/') ? 'refs/tags/' : r)) : [null], 'gh api graphql updateRefs');
+      if (reason) return reason;
+    }
+    if (hits.has('createCommitOnBranch')) {
+      const repos = variables ? [] : graphqlStrings(texts, 'repositoryNameWithOwner').map((r) => repoOf(r));
+      const named = variables ? [] : graphqlStrings(texts, 'branchName');
+      for (const repo of repos.length ? repos : [null]) {
+        const reason = check(repo, named.length ? named : [null], 'gh api graphql createCommitOnBranch');
+        if (reason) return reason;
+      }
+    }
+    return null;
+  }
+
+  if (verb === 'GET' || verb === 'HEAD') return null;
+  // gh fills {owner}, {repo} and {branch} from the current folder's repo (or GH_REPO); `$` marks a part the wall can't know.
+  const current = repoOf(repoFlag ?? env.GH_REPO ?? (cwd === null ? null : deps.originUrl(cwd)));
+  const path = endpoint
+    .replace(/^https?:\/\/[^/]+\//i, '')
+    .replace(/^\//, '')
+    .split(/[?#]/)[0]
+    .replace(/\/$/, '')
+    .replace(/\{owner\}/gi, current?.split('/')[0] ?? '$')
+    .replace(/\{repo\}/gi, current?.split('/')[1] ?? '$')
+    .replace(/\{branch\}/gi, () => (cwd === null ? null : deps.branch(cwd)) ?? '$');
+  const m = path.match(REST_BRANCH_WRITE);
+  if (!m) return null;
+  const repo = /^[^/$`]+\/[^/$`]+$/.test(m[1]) ? m[1].toLowerCase() : null;
+  const kind = m[2].toLowerCase();
+  const field = (name) => bodyField(api, name, cwd);
+  let written;
+  if (kind === 'merges') written = field('base');
+  else if (kind.startsWith('contents/')) written = field('branch');
+  else written = m[3] ?? field('ref');
+  if (typeof written === 'string' && /[$`]/.test(written)) written = null;
+  if (typeof written === 'string' && /^(refs\/)?tags\//.test(written)) return null;
+  return check(repo, [written], `gh api ${verb} ${endpoint}`);
 }
 
 // ---- scripts that may run vercel ----
@@ -836,9 +1199,13 @@ function stdinShell(command) {
   return /(^|[\s;&|(])(sh|bash|zsh|dash|ksh|csh|tcsh|fish)(\s+[^\s;&|<>]+)*?\s*\d*(<<|<\s*<?\()/.test(flat);
 }
 
+const isGitBin = (w) => /^(gh|git)$/i.test(basename(w));
+// A command word that is wholly a substitution or default naming gh or git: `$(which gh)`, `${G:-git}`.
+const substitutesGit = (word) => /^(\$\(|\$\{|`)[\s\S]*[)}`]$/.test(word) && /(^|[^\w.])(gh|git)(?![\w.-])/i.test(word);
+
 /**
- * True when the program name `word` runs is built from a variable this line sets and may be vercel
- * (`x=ver; ${x}cel`, `a=$(printf ...); $a`). A literal last path part (`$BIN/eslint`) is not, a plain `$NAME` the line
+ * True when the program name `word` runs is built from a variable this line sets and may be vercel, gh or git
+ * (`x=ver; ${x}cel`, `G=gh; $G`, `a=$(printf ...); $a`). A literal last path part (`$BIN/eslint`) is not, a plain `$NAME` the line
  * never sets counts as empty, and a variable set to a plain value is filled in and checked
  * (`PY=python3; $PY`).
  */
@@ -866,7 +1233,7 @@ function assignsNameOf(word, command) {
     if (values.some((v) => /[$`\\(]/.test(v))) return true;
     options = options.flatMap((o) => values.map((v) => o.replace(ref, v))).slice(0, 64);
   }
-  return options.some(isVercelBin);
+  return options.some((o) => isVercelBin(o) || isGitBin(o));
 }
 
 /**
@@ -880,6 +1247,7 @@ export function decide(command, cwd, deps = realDeps, depth = 0, inherited = {})
     vercelDeadline = Date.now() + 30_000;
     vercelLookups.clear();
     vercelIdsNamed = false;
+    lineAliases = new Map();
   }
   // `export VERCEL_PROJECT_ID=...` earlier in the line (or in a script) points the CLI at another project. Quotes and
   // backslashes are dropped first (`VERCEL_PROJ''ECT_ID`); `export $(...)` and `set -a` can set it without naming it.
@@ -891,6 +1259,7 @@ export function decide(command, cwd, deps = realDeps, depth = 0, inherited = {})
   let dir = cwd;
   let unlinked = false;
   const saved = [];
+  const heads = new Map();
   for (const raw of splitCommands(command)) {
     if (raw.length === 1 && raw[0] === OPEN) {
       saved.push(dir);
@@ -962,7 +1331,7 @@ export function decide(command, cwd, deps = realDeps, depth = 0, inherited = {})
       continue;
     }
     if ((['rm', 'mv', 'unlink', 'rmdir', 'find', 'trash', 'shred'].includes(name) && args.some((a) => /\.vercel\b/.test(a))) || (name === 'git' && args.includes('clean'))) unlinked = true;
-    if ((/[$`]/.test(words[0]) && (/(^|[^\w-])(vercel|vc)(?![\w-])/i.test(command.replace(/['"\\]/g, '')) || assignsNameOf(words[0], command))) || /\\(x[0-9a-f]|u[0-9a-f]|[0-7])/i.test(words[0])) return 'a command name built from a variable, a substitution or an escape code can\'t be checked when the line mentions vercel or sets that variable itself. Run the command by its plain name.';
+    if ((/[$`]/.test(words[0]) && (/(^|[^\w-])(vercel|vc)(?![\w-])/i.test(command.replace(/['"\\]/g, '')) || assignsNameOf(words[0], command))) || substitutesGit(words[0]) || /\\(x[0-9a-f]|u[0-9a-f]|[0-7])/i.test(words[0])) return 'a command name built from a variable, a substitution or an escape code can\'t be checked when the line mentions vercel, or when it may be vercel, gh or git. Run the command by its plain name.';
     if (/^(.*\/)?[^/]*(vercel|vc)[^/]*$/i.test(words[0]) && /[{*?[]/.test(words[0]) && !isVercelBin(words[0])) return 'a command name built from a glob or brace expansion that includes vercel can\'t be checked. Run `vercel` by its plain name.';
     if (depth < 3 && (STRING_RUNNERS.has(name) || name === 'git')) {
       // Programs that run a string they are given as a command line: `watch 'vercel --prod'`, `git rebase -x '...'`, `git -c alias.d='!...' d`.
@@ -1020,8 +1389,26 @@ export function decide(command, cwd, deps = realDeps, depth = 0, inherited = {})
       }
       continue;
     }
-    const reason = name === 'git' ? checkGit(args, dir ?? cwd, deps) : name === 'gh' ? checkGh(args, env, dir, deps) : null;
+    if (name === 'gh') {
+      if (unwrapped.xargs && takeRepoFlag(args).rest[0] === 'api') return '`xargs gh api` adds arguments the wall can\'t see, so it may merge or write a public branch. Run `gh api` with its arguments written out.';
+      const reason = checkGh(args, env, dir, deps, command);
+      if (reason) return reason;
+    }
+    if (name !== 'git') continue;
+    const alias = expandAlias(args, here ?? cwd, deps);
+    if (alias.refuse) return alias.refuse;
+    if (alias.shell !== undefined) {
+      const nested = depth < 3 ? decide(alias.shell, here, deps, depth + 1, env) : 'these git aliases nest too deep for the wall to read. Run the git command they stand for.';
+      if (nested) return nested;
+      continue;
+    }
+    const gitArgs = alias.args;
+    const { sub, rest } = parseGit(gitArgs, here);
+    if (sub === 'send-pack') return '`git send-pack` pushes without the checks `git push` gets. Use `git push origin <your-branch>`.';
+    if (unwrapped.xargs && sub === 'push') return '`xargs git push` adds arguments the wall can\'t see, so it may push to another remote or a public branch. Write the push out: `git push origin <your-branch>`.';
+    const reason = checkGit(gitArgs, dir ?? cwd, deps) ?? checkPublicPush(gitArgs, env, here, deps, heads) ?? (sub === 'config' ? noteAliasConfig(rest) : null);
     if (reason) return reason;
+    trackSwitch(gitArgs, here, deps, heads);
   }
   return null;
 }

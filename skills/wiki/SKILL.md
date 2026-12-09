@@ -31,19 +31,16 @@ A report, a research note, a chat extract, or something the owner told you:
 
 1. Save it as a file if it isn't one, then
    `node H/wiki.mjs ingest <file> --title "<title>" --origin "<where from>"`.
-   It copies the file into `H/wiki/raw/` with a header, makes a best-effort
-   pass to blank emails, phone numbers and secrets, and logs it. The pass
-   misses formats it doesn't know, so never paste secrets into a source:
-   take them out before you ingest. Never edit a raw file afterwards.
+   Its pass to blank emails, phone numbers and secrets misses formats it
+   doesn't know, so never paste secrets into a source: take them out before
+   you ingest. Never edit a raw file afterwards.
 2. Read it and update every page it touches. Cite it on each page and bump
    `updated`. Add new pages to `index.md`.
 
 ## Record a merged PR
 
 `node H/wiki.mjs record <project-id> --pr <owner/repo#n>` files a merged
-PR: its body goes to `raw/` (secrets blanked), and a dated bullet goes under
-`## Changes` at the end of the project's page, with `updated` and `log.md`
-kept in step. Rerunning it changes nothing. The daily review runs it after
+PR as a dated bullet in its page's `## Changes`. The daily review runs it after
 merges, so don't write these
 bullets by hand.
 

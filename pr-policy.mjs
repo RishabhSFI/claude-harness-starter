@@ -28,7 +28,7 @@ export function stewardKey({ create = false } = {}) {
 
 const signed = (a, key) => createHmac('sha256', key).update(`review|${a.commit}|${a.base}|${a.verdict}|${a.scope}|${a.reviewer}`).digest('hex').slice(0, 32);
 
-// global/CLAUDE.md "Size reviews": Opus for large or risky diffs (about 150 lines, or auth, money, data deletion or merge logic).
+// Size reviews: a Sonnet reviewer is enough for small, low-risk diffs; Opus for large or risky ones (about 150 lines, or auth, money, data deletion or merge logic).
 export const RISKY_LINES = 150;
 export const RISKY_PATH = /auth|login|passw|secret|session|jwt|cookie|middleware|crypto|\.env|\brls\b|polic|permission|payment|billing|stripe|invoice|payout|refund|accounting|money|wallet|delete|purge|migration|\.sql$|merge/i;
 // Paths that are not "risky" for the Opus rule but still need the owner's eye: CI, deploy and harness guard files.

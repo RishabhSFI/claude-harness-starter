@@ -25,14 +25,10 @@ need.
 There is one hub chat, and it never ends. The desktop sidebar nests every
 session under the one that started it, so a second hub makes a second
 top-level group. Never start another hub and never tell the owner to start a
-fresh `/cos`. The app auto-compacts the chat at its 300k window (`install.sh`
-sets it).
+fresh `/cos`.
 
 The hub keeps working state in files, not in this chat (every worker note
 re-reads the whole history):
-- At 40k tokens of growth the size hook warns: write the handoff
-  (`H/reports/cos-handoff-<date>.md`, format in reference.md) and keep working
-  in this chat.
 - Answer a status-only worker note with nothing, or one line.
 - Long reads (diffs, PR lists, worker reports) go to a subagent returning a
   few lines (searches, logs: `reader`). You read `pr-check` and `status`
@@ -77,11 +73,9 @@ with how long each has waited.
 
 ## On every /cos (and the first message of a hub session)
 
-1. Run `node H/cos.mjs status` (starts with **Needs you**, then **Ready for
-   your review**: PRs into a public branch, then **Chief of Staff can
-   merge**: PRs into private branches with green checks). Its other lines
-   are explained in reference.md, "Status details", which also covers a
-   misfiled session (title about one project, `cwd` in another).
+1. Run `node H/cos.mjs status`. Its lines are explained in reference.md,
+   "Status details", which also covers a misfiled session (title about one
+   project, `cwd` in another).
 2. Run `mcp__ccd_session_mgmt__list_sessions`. A session belongs to the
    project whose checkout is its `cwd` or a parent of it (task worktrees sit
    in `<checkout>-tasks/` or `<checkout>/.claude/worktrees/`).
@@ -122,11 +116,8 @@ with how long each has waited.
 
 Several projects in one request: one session per project, started in the same
 message. Never two sessions writing in one project unless each has its own
-worktree. The worker cap is soft: count every working session (re-check
-`list_sessions`) and run `node H/cos.mjs cap --working N [--want W]`. It says
-how many new workers may start, and when going past the cap needs `node
-H/cos.mjs usage` first and the expected cost said in one line; go past it only
-if the owner asks.
+worktree. Count every working session (re-check `list_sessions`) and run
+`node H/cos.mjs cap --working N [--want W]` before starting more.
 
 ### Worker brief
 
@@ -228,10 +219,7 @@ owner's go-ahead is per public action.
 A worker's note is its claim, not proof. Before telling the owner anything
 is done (code, doc, artifact, plan, email):
 
-1. Run `node H/cos.mjs pr-check <owner/repo#N>`: checks COMPLETED and
-   green, the scope check, a named reviewer (Opus if risky), "Security
-   audit", no open owner questions on a public base, and (flag only) phone
-   shots. `walls.mjs` blocks merges until it passes. With no PR, save the
+1. Run `node H/cos.mjs pr-check <owner/repo#N>`. With no PR, save the
    report to a scratchpad file and run `node H/scope-check.mjs --file <it>`.
    For a code PR, a subagent gets the PR, its section and the owner's words
    and returns pass/fail and what the diff holds beyond the section. Don't
@@ -248,10 +236,8 @@ is done (code, doc, artifact, plan, email):
    the work done; a deliverable that depends on an unanswered question is not
    done.
 
-`status` lists a worker PR (signed "Generated with Claude Code") whose body
-fails the check as blocked, never under "Chief of Staff can merge". Your own
-PRs and bot PRs are exempt. PRs opened before the rule show "(needs scope
-section)": send each back to its worker before you batch it. Then:
+Send each PR `status` marks "(needs scope section)" back to its worker
+before you batch it. Then:
 - A PR under "Chief of Staff can merge": add it to the next batch (Merges).
 - A PR into a public branch: ask about it on its own, with its preview link.
 - Failing checks or a blocked worker: answer its question if the owner
@@ -271,7 +257,7 @@ PR can't say: decisions, what's open, judgment.
 The owner says to stop a project: `node H/cos.mjs retire <id>`. They want
 something new: `node H/cos.mjs new <slug> --what "<one line>" --github`, then
 start its first worker. A folder that already exists: `node H/cos.mjs add`.
-Steps and fallbacks are in reference.md ("Retired projects", "New projects").
+Steps and fallbacks are in reference.md ("New projects").
 
 ## Gates
 

@@ -514,6 +514,8 @@ function scoreProjects(projects, text, { strongOnly = false } = {}) {
   const haystack = ` ${normalize(text)} `;
   return projects.map((project) => {
     const terms = new Set([project.id, project.name, ...project.aliases, ...(strongOnly ? [] : project.keywords)].map(normalize));
+    // "harness" is an everyday word ("a test harness"), so the prompt hook needs the harness's fuller name.
+    if (strongOnly && project.id === 'harness') terms.delete('harness');
     let score = 0;
     for (const term of terms) {
       const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

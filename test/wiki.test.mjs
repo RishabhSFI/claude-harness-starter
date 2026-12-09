@@ -587,7 +587,8 @@ function privateNames() {
   const names = new Set();
   const registry = join(ROOT, 'projects.json');
   if (existsSync(registry)) {
-    for (const p of JSON.parse(readFileSync(registry, 'utf8')).projects) {
+    // The harness's own entry is what ships, so its names are not private.
+    for (const p of JSON.parse(readFileSync(registry, 'utf8')).projects.filter((x) => x.id !== 'harness')) {
       for (const w of [p.id, p.name, ...(p.aliases ?? []), ...(p.keywords ?? [])]) names.add(w);
       for (const r of p.repos ?? []) for (const part of r.split('/')) names.add(part);
       if (p.site) names.add(new URL(p.site).hostname);

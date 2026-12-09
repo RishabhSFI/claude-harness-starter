@@ -21,16 +21,9 @@ topics/        ideas, policies and terms that cut across projects
 raw/           sources, copied in once and never edited
 ```
 
-`wiki.mjs` sits next to the wiki folder. It checks the wiki, copies sources
-in, finds a project's page and searches. It never writes pages; you do.
-
-```
-node wiki.mjs lint
-node wiki.mjs ingest <file> --title "<title>" --origin "<where it came from>"
-node wiki.mjs record <project-id> --pr <owner/repo#n>
-node wiki.mjs page <project-id>
-node wiki.mjs search <words>
-```
+`wiki.mjs` sits next to the wiki folder; run it with no command for its
+usage. Two of its commands write pages: `new-page` (a new project page from
+the template) and `record` (a merged PR's Changes line). You write the rest.
 
 ## Page conventions
 
@@ -98,19 +91,16 @@ templates and the lint skips them.
 ## Raw sources
 
 `raw/` holds sources exactly as they came: reports, research, chat extracts,
-pasted notes. Each starts with a header giving its title, date and origin.
-`wiki.mjs ingest` writes that header, makes a best-effort pass to blank
-emails, phone numbers and secrets, and names the file
-`raw/<date>-<slug>.md`. The pass misses formats it doesn't know, so never
-paste secrets into a source; take them out first. Never edit a raw file
-after that. A newer version is a new source.
+pasted notes. `wiki.mjs ingest` copies them in. Its pass to blank emails,
+phone numbers and secrets misses formats it doesn't know, so never paste
+secrets into a source; take them out first. Never edit a raw file after
+that. A newer version is a new source.
 
 ## Operations
 
 ### Ingest (a new source)
 
-1. `node wiki.mjs ingest <file> --title "..." --origin "..."`. It copies the
-   file into `raw/` and adds a line to `log.md`.
+1. `node wiki.mjs ingest <file> --title "..." --origin "..."`.
 2. Read the source. Update every page it touches: project, people, vendors,
    topics. Add new pages where something deserves one. One source often
    touches many pages.
@@ -120,10 +110,8 @@ after that. A newer version is a new source.
 
 ### Record (a merged PR)
 
-`node wiki.mjs record <project-id> --pr <owner/repo#n>` does the
-mechanical part of an update for one merged PR: raw source, Changes line,
-`updated`, and a `log.md` entry. It refuses a PR that isn't merged or whose
-repo isn't in the project's `repos`, and a rerun changes nothing.
+`node wiki.mjs record <project-id> --pr <owner/repo#n>` files one merged PR
+on the project's page.
 
 ### Update (after work happens)
 
@@ -151,18 +139,7 @@ first so the page has a source.
 
 ### Lint (a health check)
 
-`node wiki.mjs lint` lists:
-
-- broken `[[links]]` (error),
-- a project in `projects.json` with no page (error; `wiki.mjs new-page
-  <id>` writes one from the template),
-- pages missing frontmatter, raw sources missing their header,
-- pages missing from `index.md`, and pages nothing links to,
-- project pages whose `updated` date is more than 14 days older than the
-  project's last commit,
-- `log.md` headings in the wrong shape.
-
-It exits 1 on errors and only warns on the rest. Fix errors right away. For
+Run `node wiki.mjs lint`. Fix errors right away. For
 a stale page, read the project's recent commits and update the page. Also
 look for what the script can't: facts that contradict each other, claims a
 newer source has replaced, and things mentioned often that deserve a page.

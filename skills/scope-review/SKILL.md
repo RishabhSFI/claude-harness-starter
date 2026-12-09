@@ -48,8 +48,7 @@ Rules for the person writing it:
   marked blank in the deliverable ("Reports to: ask the owner"), never a
   guess.
 - Fill in the "Scope review" line only from a reviewer's verdict, never your
-  own. `node ~/Projects/claude-harness/scope-check.mjs --file <report>` (or `--pr
-  owner/repo#N`) checks the shape.
+  own.
 
 ## Running the review
 

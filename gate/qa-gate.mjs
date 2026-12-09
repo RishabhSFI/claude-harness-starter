@@ -119,9 +119,15 @@ function signature(stepName, out) {
   return `${stepName.replace(/ \(.*/, "")}: ${count} failing | ${shown.join(" | ")}`;
 }
 
+// A check that ran over nothing passes vacuously: a runner's own "zero" summary fails the step.
+const VACUOUS = /^(?:(?:ℹ|#) tests 0$|\(node:\d+\) Warning: node:test run\(\) is being called recursively|Ran 0 tests\b|=*\s*(?:collected 0 items$|no tests ran\b)|No (?:test files|tests) found(?:, exiting| related to|$)|0 passed, 0 failed\b|(?:warning: )?No Python files found\b| *Tests +no tests$|Tests:\s+0 total\b| *0 passing\b|(?:OK:? )?(?:checked|scanned) 0 (?:files|tests|pages|items)\b|(?:OK:? )?0 (?:files|tests|pages|items) (?:checked|scanned)\b).*$/im;
+
 function sh(cmd) {
   const r = spawnSync("sh", ["-c", cmd], { cwd: dir, env, encoding: "utf8", maxBuffer: 64 << 20 });
-  return { ok: r.status === 0, out: `${r.stdout || ""}${r.stderr || ""}` };
+  const out = `${r.stdout || ""}${r.stderr || ""}`;
+  const none = r.status === 0 && out.replace(/\x1b\[[0-9;]*m/g, "").match(VACUOUS);
+  if (none) return { ok: false, out: `${out}\nError: the step exited 0 but checked nothing ("${none[0].trim()}"). Point it at the tests or files it should run.` };
+  return { ok: r.status === 0, out };
 }
 
 function freePort(port) {

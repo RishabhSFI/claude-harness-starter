@@ -155,6 +155,7 @@ describe('git push', () => {
     blocks('sudo -u me git push upstream');
     blocks('env -u X git push upstream');
     blocks('nice -n 5 xargs git push upstream');
+    blocks('echo main | parallel git push origin', {}, /adds arguments/);
     blocks('echo "$(git push upstream main)"');
     blocks('echo `git push upstream`');
   });
@@ -952,5 +953,242 @@ describe('go-live readiness', () => {
     test('a differently cased path maps to the project (macOS disks ignore case)', { skip: process.platform !== 'darwin' }, () => {
       assert.match(decide(GO, pharm().toLowerCase(), world()), /Orbit Pharma/);
     });
+  });
+});
+
+describe('gh or git as a command name from a variable', () => {
+  const NAME = /command name built from/;
+  test('is refused', () => {
+    blocks('G=gh; $G pr merge 5 -R a/b', {}, NAME);
+    blocks('G=git; $G push upstream main', {}, NAME);
+    blocks('G=g; ${G}h pr merge 5', {}, NAME);
+    blocks('$(which gh) pr merge 5 -R a/b', {}, NAME);
+    blocks('`command -v git` push upstream main', {}, NAME);
+    blocks('${G:-gh} pr merge 5', {}, NAME);
+  });
+  test('only the command word counts', () => {
+    allows('git commit -m "$MSG"');
+    allows('X=$(git rev-parse HEAD); echo $X');
+    allows('G=gh; echo $G');
+    allows('$(git rev-parse --show-toplevel)/bin/check');
+    allows('PY=python3; $PY x.py');
+  });
+});
+
+describe('gh api merges', () => {
+  const USE = /gh pr merge/;
+  test('REST and GraphQL merges are refused', () => {
+    blocks('gh api -X PUT repos/acme/widgets/pulls/5/merge', {}, USE);
+    blocks('gh api --method PUT /repos/acme/widgets/pulls/5/merge', {}, USE);
+    blocks('gh api --method=put repos/{owner}/{repo}/pulls/$N/merge', {}, USE);
+    blocks('gh api -XPUT https://api.github.com/repos/acme/widgets/pulls/5/merge', {}, USE);
+    blocks('gh api repos/acme/widgets/pulls/5/merge -f merge_method=squash', {}, USE);
+    blocks('gh api repos/acme/widgets/pulls/5/merge -fmerge_method=squash', {}, USE);
+    blocks(`gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: "x"}) { clientMutationId } }'`, {}, USE);
+    blocks(`Q='mutation { enablePullRequestAutoMerge }'; gh api graphql -f query="$Q"`, {}, USE);
+    blocks('gh api graphql --input - <<EOF\n{"query":"mutation { mergePullRequest }"}\nEOF', {}, USE);
+    writeFileSync(join(repo, 'm.graphql'), 'mutation { mergePullRequest }');
+    blocks('gh api graphql -F query=@m.graphql', {}, USE);
+    blocks('gh api graphql -F query=@missing.graphql', {}, /can't read/);
+  });
+  test('reads and other calls still run', () => {
+    allows('gh api repos/acme/widgets/pulls/5/merge');
+    allows('gh api repos/acme/widgets/pulls/5');
+    allows(`gh api graphql -f query='query { viewer { login } }'`);
+    allows('gh api repos/acme/widgets/pulls/5/comments -f body=merge');
+    allows(`gh api graphql -f query='query($o: String!) { repositoryOwner(login: $o) { id } }' -f o=acme`);
+  });
+  test('a GraphQL query from stdin or a substitution is unreadable and refused', () => {
+    blocks('cat q.json | gh api graphql --input -', {}, /can't read/);
+    blocks('gh api graphql -F query=@-', {}, /can't read/);
+    blocks('gh api graphql -f query="$(cat q.graphql)"', {}, /can't read/);
+    blocks('gh api graphql -f query="`cat q.graphql`"', {}, /can't read/);
+  });
+});
+
+describe('gh api writes to a public branch', () => {
+  let live;
+  const projects = [{ id: 'live', name: 'Live', checkouts: [], repos: ['acme/live'], public: { branches: ['main'] } }];
+  const run = (cmd, cwd = live) => decide(cmd, cwd, { ...realDeps, registry: () => projects });
+  const refused = (cmd) => assert.match(run(cmd) ?? '', /open a PR.*HARNESS_OWNER_PUSH=1/, `expected "${cmd}" to be blocked`);
+  const runs = (cmd) => assert.equal(run(cmd), null, `expected "${cmd}" to run`);
+  const commit = (repo, branch) => `-f query='mutation { createCommitOnBranch(input: {branch: {repositoryNameWithOwner: "${repo}", branchName: ${branch}}, message: {headline: "x"}, expectedHeadOid: "abc"}) { commit { oid } } }'`;
+  before(() => {
+    live = join(tmp, 'api-live');
+    mkdirSync(live);
+    sh(live, 'init', '-q', '-b', 'main');
+    sh(live, 'remote', 'add', 'origin', 'https://github.com/acme/live.git');
+    writeFileSync(join(live, 'to-main.json'), JSON.stringify({ message: 'x', content: 'eA==', branch: 'main' }));
+    writeFileSync(join(live, 'to-feature.json'), JSON.stringify({ message: 'x', content: 'eA==', branch: 'feature' }));
+  });
+
+  test('merges, ref moves and file writes on the public branch are refused', () => {
+    for (const cmd of [
+      'gh api -X POST repos/acme/live/merges -f base=main -f head=feature', 'gh api repos/acme/live/merges -f base=main -f head=x',
+      'gh api -X PATCH repos/acme/live/git/refs/heads/main -f sha=abc -F force=true', 'gh api -X DELETE /repos/acme/live/git/refs/heads/main',
+      'gh api -XPATCH https://api.github.com/repos/acme/live/git/refs/heads/main -f sha=abc', 'gh api repos/acme/live/git/refs -f ref=refs/heads/main -f sha=abc',
+      'gh api -X PUT repos/acme/live/contents/README.md -f message=x -f content=eA== -f branch=main', 'gh api -X PUT repos/{owner}/{repo}/contents/a.txt -f message=x -f content=eA== -f branch=main',
+      'gh api -X PUT repos/acme/live/contents/a.txt --input to-main.json',
+      `gh api graphql ${commit('acme/live', '"main"')}`, `gh api graphql -F b=main ${commit('acme/live', '$b')}`,
+      `gh api graphql -f query='mutation { updateRef(input: {refId: "R_1", oid: "abc"}) { clientMutationId } }'`,
+      `gh api graphql -f query='mutation { updateRefs(input: {repositoryId: "R_1", refUpdates: [{name: "refs/heads/main", afterOid: "abc"}]}) { clientMutationId } }'`,
+    ]) refused(cmd);
+  });
+  test('a branch the wall can not read is refused', () => {
+    for (const cmd of [
+      'gh api repos/acme/live/merges -f base="$B" -f head=x', 'gh api -X PUT repos/acme/live/contents/a.txt -f message=x -f content=eA==',
+      'gh api -X PUT repos/acme/live/contents/a.txt --input -', 'gh api -X PATCH repos/acme/live/git/refs/heads/$B -f sha=abc',
+      'gh api -X PATCH repos/$R/git/refs/heads/main -f sha=abc', `gh api graphql ${commit('acme/live', '$b')}`,
+    ]) refused(cmd);
+  });
+  test('reads, other branches, tags, unrelated repos and the owner flag still work', () => {
+    for (const cmd of [
+      'gh api repos/acme/live/git/refs/heads/main', 'gh api repos/acme/live/contents/README.md', 'gh api repos/acme/live/merges -f base=feature -f head=x',
+      'gh api -X PATCH repos/acme/live/git/refs/heads/feature -f sha=abc', 'gh api repos/acme/live/git/refs -f ref=refs/tags/v1 -f sha=abc',
+      'gh api -X PUT repos/acme/live/contents/a.txt -f message=x -f content=eA== -f branch=feature', 'gh api -X PUT repos/acme/live/contents/a.txt --input to-feature.json',
+      'gh api -X PUT repos/acme/other/contents/a.txt -f message=x -f content=eA==', 'gh api -X PATCH repos/acme/other/git/refs/heads/main -f sha=abc',
+      `gh api graphql ${commit('acme/other', '"main"')}`, `gh api graphql ${commit('acme/live', '"feature"')}`,
+      'HARNESS_OWNER_PUSH=1 gh api -X PATCH repos/acme/live/git/refs/heads/main -f sha=abc',
+      `HARNESS_OWNER_PUSH=1 gh api graphql -f query='mutation { updateRef(input: {refId: "R_1", oid: "abc"}) { clientMutationId } }'`,
+    ]) runs(cmd);
+  });
+  test('a GraphQL variable hides the branch, whatever literal sits beside it', () => {
+    writeFileSync(join(live, 'vars.json'), JSON.stringify({ query: 'mutation($i: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $i) { commit { oid } } }', variables: { i: { branch: { repositoryNameWithOwner: 'acme/live', branchName: 'main' } } } }));
+    refused('gh api graphql --input vars.json');
+    refused(`gh api graphql --input vars.json -f note='branchName: "feature"'`);
+    refused(`gh api graphql -f query='mutation($u: [RefUpdate!]!) { updateRefs(input: {repositoryId: "R_1", refUpdates: $u}) { clientMutationId } } # name: "refs/heads/feature"'`);
+  });
+});
+
+describe('git aliases, xargs and send-pack', () => {
+  test('an alias is read before the remote is checked', () => {
+    blocks('git -c alias.p=push p upstream main', {}, /upstream/);
+    blocks('git config alias.p "push upstream" && git p main', {}, /upstream/);
+    blocks('git config alias.p "$X" && git p origin main', {}, /can't read/);
+    blocks('git config alias.$N push', {}, /can't read/);
+    sh(repo, 'config', 'alias.up', 'push upstream');
+    sh(repo, 'config', 'alias.sx', '!git push upstream main');
+    try {
+      blocks('git up main', {}, /upstream/);
+      blocks('git sx', {}, /upstream/);
+    } finally {
+      sh(repo, 'config', '--unset', 'alias.up');
+      sh(repo, 'config', '--unset', 'alias.sx');
+    }
+    allows('git -c alias.p=push p origin main');
+    allows('git config alias.co checkout && git co main');
+  });
+  test('xargs adding arguments to git push or gh api, and git send-pack, are refused', () => {
+    blocks('echo main | xargs git push origin', {}, /xargs/);
+    blocks('git branch --show-current | xargs -I{} git push origin {}', {}, /xargs/);
+    blocks('echo repos/a/b/merges | xargs gh api -X POST', {}, /xargs/);
+    blocks(`git send-pack https://github.com/${MINE}.git main`, {}, /send-pack/);
+  });
+  test('xargs with other git and gh commands still runs', () => {
+    allows('git ls-files -m | xargs git add');
+    allows(`echo 5 | xargs gh pr view -R ${MINE}`);
+  });
+});
+
+describe('git push to a public branch', () => {
+  let live;
+  let bare;
+  const project = (extra) => ({ id: 'live', name: 'Live', checkouts: [live], repos: [], public: { branches: ['main'] }, ...extra });
+  const run = (cmd, { cwd = live, projects = [project()] } = {}) => decide(cmd, cwd, { ...realDeps, registry: () => projects });
+  const refused = (cmd, opts) => assert.match(run(cmd, opts) ?? '', /open a PR.*HARNESS_OWNER_PUSH=1/, `expected "${cmd}" to be blocked`);
+  const runs = (cmd, opts) => assert.equal(run(cmd, opts), null, `expected "${cmd}" to run`);
+  const checkout = (b) => sh(live, 'symbolic-ref', 'HEAD', `refs/heads/${b}`);
+  before(() => {
+    live = join(tmp, 'live');
+    mkdirSync(live);
+    sh(live, 'init', '-q', '-b', 'main');
+    sh(live, 'remote', 'add', 'origin', 'https://github.com/acme/live.git');
+    bare = join(tmp, 'elsewhere');
+    mkdirSync(bare);
+    sh(bare, 'init', '-q', '-b', 'main');
+    sh(bare, 'remote', 'add', 'origin', 'git' + '@github.com:acme/live.git');
+  });
+
+  test('naming the public branch is refused', () => {
+    checkout('feature');
+    for (const cmd of [
+      'git push origin main', 'git push origin HEAD:main', 'git push origin +x:refs/heads/main', 'git push -f origin x:heads/main',
+      'git push origin :main', 'git push origin --delete main', 'git push origin feature main', 'git push --all', 'git push --mirror origin',
+      'git push origin "refs/heads/*:refs/heads/*"', 'git push origin :', 'git push origin "$BRANCH"', 'git push --repo=origin HEAD:main',
+      'git checkout main && git push', 'git switch main; git push origin HEAD', `cd /tmp && git -C ${live} push origin main`,
+      'cd "$APP" && git push origin main', 'cd "$APP" && git push', 'bash -c "git push origin HEAD:main"',
+      'export HARNESS_OWNER_PUSH=1; git push origin main', 'HARNESS_OWNER_PUSH=1 true && git push origin main',
+    ]) refused(cmd);
+  });
+  test('a bare push or HEAD on the public branch is refused', () => {
+    checkout('main');
+    for (const cmd of ['git push', 'git push origin', 'git push origin HEAD', 'git push -u origin "$(git branch --show-current)"', 'git push --follow-tags']) refused(cmd);
+  });
+  test('words after a `!` alias are checked with it, as git appends them', () => {
+    checkout('feature');
+    refused("git -c alias.p='!git push origin' p HEAD:main");
+    runs("git -c alias.p='!git push origin' p HEAD:feature");
+    assert.match(run('git config alias.a1 "!git a2" && git config alias.a2 "!git a3" && git config alias.a3 "!git a4" && git config alias.a4 "!git push origin" && git a1 main') ?? '', /nest too deep/);
+  });
+  test('push.default and configured refspecs that reach the public branch are refused', () => {
+    checkout('feature');
+    sh(live, 'config', 'branch.feature.merge', 'refs/heads/main');
+    refused('git -c push.default=upstream push');
+    sh(live, 'config', 'remote.origin.push', 'refs/heads/feature:refs/heads/main');
+    try {
+      refused('git push');
+    } finally {
+      sh(live, 'config', '--unset', 'remote.origin.push');
+      sh(live, 'config', '--unset', 'branch.feature.merge');
+    }
+  });
+  test('other branches, tags and the owner flag still work', () => {
+    checkout('feature');
+    for (const cmd of [
+      'git push', 'git push origin', 'git push -u origin HEAD', 'git push origin feature', 'git push origin main:backup',
+      'git push --force-with-lease origin task/main-menu', 'git push origin tag v1', 'git push origin refs/tags/v1',
+      'git push -u origin "$(git rev-parse --abbrev-ref HEAD)"', 'cd "$APP" && git push -u origin feature',
+      'HARNESS_OWNER_PUSH=1 git push origin main', 'env HARNESS_OWNER_PUSH=1 git push --all', 'git commit -m "push origin main"',
+    ]) runs(cmd);
+    checkout('main');
+    runs('git checkout -b fix && git push -u origin HEAD');
+    runs('git switch feature && git push');
+    runs('git push --tags');
+  });
+  test('the repo is found by origin, and the flag never opens another remote', () => {
+    refused('git push origin main', { cwd: bare, projects: [project({ checkouts: [], repos: ['acme/live'] })] });
+    assert.match(run('HARNESS_OWNER_PUSH=1 git push upstream main'), /"upstream" remote/);
+  });
+  test('no public branches means no change; no public block means the default branch; an unreadable registry guards main', () => {
+    checkout('main');
+    runs('git push origin main', { projects: [] });
+    runs('git push --all', { projects: [project({ public: { branches: [] } })] });
+    refused('git push origin main', { projects: [project({ public: null })] });
+    const broken = () => {
+      throw new Error('bad json');
+    };
+    assert.match(decide('git push origin main', live, { ...realDeps, registry: broken }), /HARNESS_OWNER_PUSH=1/);
+    assert.equal(decide('git push origin feature', live, { ...realDeps, registry: broken }), null);
+  });
+  test('a git alias is read before the branch is checked', () => {
+    checkout('feature');
+    for (const cmd of ['git -c alias.p=push p origin main', "git -c alias.p='push origin' p main", 'git config alias.p push && git p origin main', 'git config set alias.p push; git p origin HEAD:main', 'git -c alias.q=p -c alias.p=push q origin main']) refused(cmd);
+    sh(live, 'config', 'alias.ship', 'push origin HEAD:main');
+    try {
+      refused('git ship');
+      refused(`cd / && git -C ${live} ship`);
+    } finally {
+      sh(live, 'config', '--unset', 'alias.ship');
+    }
+    runs('git -c alias.p=push p origin feature');
+    runs('git -c alias.st=status st');
+  });
+  test('checking out an existing branch again before a bare push runs', () => {
+    checkout('main');
+    sh(live, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'x');
+    sh(live, 'branch', 'feature');
+    runs('git checkout main && git pull && git checkout feature && git push');
+    refused('git checkout feature && git checkout main && git push');
+    refused('git checkout notes.txt && git push');
   });
 });

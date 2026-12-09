@@ -1,8 +1,5 @@
 # Rules for every session
 
-Linked to `~/.claude/CLAUDE.md` by `install.sh`. Project CLAUDE.md files add
-to these.
-
 - **Right folder first.** If the request is about a project in
   `~/Projects/claude-harness/projects.json` and this session is in another
   folder, say so in the first reply and offer to switch (change_directory)
@@ -31,12 +28,7 @@ to these.
   - One task per session. When a task ends in a PR, it's done; new work goes
     to a fresh session with a short brief, and the project's wiki page
     carries the history.
-  - Once a chat has grown ~80k tokens past its own starting size (the prompt
-    hook warns), write your state (goal, branch, done, next step) to the
-    project's wiki page or the notes folder, then keep working in the same chat;
-    the app compacts it. Never end a turn or stop work because of the warning.
-    The Chief of Staff hub has its own, stricter rules in the cos skill.
-    Helpers (subagents) differ: nothing warns them, so at about 60k tokens of
+  - Helpers (subagents) get no size warning, so at about 60k tokens of
     their own growth a helper writes findings and what is left to a hand-off
     file (notes folder or wiki page) and returns its path with a three-line
     summary. Read-only helpers return the summary inline.
@@ -73,10 +65,9 @@ to these.
   to the owner as a question, never a guess.
 - **Always review.** Nothing merges without an independent review (a pstack
   review subagent, or a different model) that didn't write the change, and
-  every required check COMPLETED and successful (`walls.mjs` checks it on
-  `gh pr merge`). Docs, artifacts, plans and emails get a review too before
-  they reach the owner. Every reviewer, code or not, also
-  runs the scope review (the skill above) against the owner's exact words. The
+  every required check COMPLETED and successful. Docs, artifacts, plans and
+  emails get a review too before they reach the owner. Every reviewer, code
+  or not, also runs the scope review (the skill above) against the owner's exact words. The
   PR or report says which reviewers ran and what they found. If none ran, run
   one before merging into a project's default or live branch, harness changes
   included. The daily review's own report commit doesn't count as a merge.

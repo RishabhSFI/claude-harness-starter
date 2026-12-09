@@ -350,7 +350,8 @@ describe('always-loaded text stays short, each rule in one place', async () => {
 
   test('duplicated rules live in one place', () => {
     const skill = text('skills/cos/SKILL.md');
-    assert.doesNotMatch(skill, /150 lines/, 'reviewer sizing is in global/CLAUDE.md only');
+    assert.doesNotMatch(skill, /150 lines/, 'reviewer sizing lives in pr-policy.mjs, which pr-check enforces');
+    assert.match(text('pr-policy.mjs'), /^export const RISKY_LINES = 150;$/m);
     assert.doesNotMatch(skill, /never end a turn with a status-only message/i, 'turn-end rule is in global/CLAUDE.md only');
     assert.match(text('global/CLAUDE.md'), /COMPLETED and successful/);
     assert.match(text('global/CLAUDE.md'), /git remote get-url origin/);

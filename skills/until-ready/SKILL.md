@@ -60,9 +60,8 @@ tap targets under 44px and hover-only controls.
 
 The Stop hook runs the project's checks. It can take a few minutes.
 
-- **It fails:** you get the output. Fix the cause, never the check: don't edit
-  the check scripts or tests, skip a test or loosen a pass rule to get
-  through. End your turn again.
+- **It fails:** don't edit the check scripts or tests, skip a test or loosen
+  a pass rule to get through.
 - **It passes:** get an independent scope review of the work (the
   `scope-review` skill, `~/Projects/claude-harness/skills/scope-review/SKILL.md`)
   beside the code review, and fix what it finds until it passes. Commit,
@@ -72,28 +71,6 @@ The Stop hook runs the project's checks. It can take a few minutes.
   hook gave you. Run `node ~/Projects/claude-harness/scope-check.mjs
   --pr <origin owner/repo>#<n>` and fix the body until it passes. Then
   report with the PR link and the open questions first.
-- **Last try fails:** stop. Report what still fails and what you tried. Push
-  the branch and open a draft PR (`--draft`) so the work isn't lost.
-- **Same failure twice in a row:** the hook ends the loop early, the same
-  way as a last try, before the cap. It compares a short signature of each
-  failing run: the step name, the number of failing tests and the first three
-  real error lines (passing lines and warning noise skipped), with times,
-  durations, ports and temp, home and checkout path prefixes removed (kept in
-  the state file in `.claude/loop/`). Fixing some of the failures changes the
-  signature, so it counts as progress. Identical twice means more tries won't
-  help. Stop, report
-  what is blocking you, push the branch and open a draft PR. `tries` is still
-  the hard cap. The hook compares runs, not edits: ending a turn without
-  changing anything and getting the same failure also ends the loop.
-
-### Dead ends
-
-Every failure message names a file, `.claude/loop/<session id>.deadends.md`.
-Before you end a failing turn, append one line to it: what you tried and what
-came of it ("raised the timeout: still fails", "mocked the clock: broke 3
-other tests"). The hook pastes the file into every retry message. Never
-repeat an approach listed there; try something different. The hook deletes
-the file when the loop ends.
 
 If the repo has no remote, skip the push and PR and report the branch name.
 

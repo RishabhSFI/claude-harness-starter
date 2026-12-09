@@ -67,9 +67,9 @@ What's in here:
    sh install.sh
    ```
 
-   It links the five skills, the two helper agents, the global rules
-   (`CLAUDE.md`) and `pstack-models.md` into `~/.claude`, and adds
-   two hooks to `~/.claude/settings.json` (it saves a `.bak` copy first).
+   It links the skills, the helper agents, the global rules (`CLAUDE.md`)
+   and `pstack-models.md` into `~/.claude`, and adds its hooks to
+   `~/.claude/settings.json` (it saves a `.bak` copy first).
    It's safe to run again.
 
    If you already have a `~/.claude/CLAUDE.md`, it won't overwrite it. Copy
@@ -178,6 +178,37 @@ make a scheduled task that runs in this folder on the days you want, with
 `/cos` as its prompt plus a line saying it should only read and report, not
 merge or deploy anything. The Chief of Staff already treats its scheduled
 run as read-only, and writes the brief to `reports/cos-<date>.md`.
+
+## Telegram alerts: owner steps
+
+`telegram.mjs` sends alerts to your phone through a Telegram bot that
+messages only you. The go-live check (`node cos.mjs ready <project>`) asks
+for a test alert you received. You do these steps; the token never goes in
+chat or on a command line.
+
+1. In the Telegram app, open the chat with BotFather (the official bot),
+   send `/newbot`, and follow the prompts. Copy the token it shows you.
+2. Make the secret file, empty and private:
+
+   ```
+   mkdir -p ~/.config/claude-harness
+   touch ~/.config/claude-harness/telegram.env
+   chmod 600 ~/.config/claude-harness/telegram.env
+   open -e ~/.config/claude-harness/telegram.env
+   ```
+
+3. In the editor that opens, type `TELEGRAM_BOT_TOKEN=` and paste the token
+   after it, on one line. Save and close.
+4. In Telegram, open your new bot, press Start and send it any word.
+5. Run `node telegram.mjs find-chat`. It saves your chat id into the file
+   and prints the first name and username of the chat it found (never the
+   id or the token). Check that is you; if it is not, remove the
+   `TELEGRAM_CHAT_ID` line and revoke the token with BotFather.
+6. Run `node telegram.mjs send "test"`. The message should reach your phone.
+   `node telegram.mjs check` prints yes or no for each piece, never a value.
+7. Tell the Chief of Staff the test arrived. It records the date as
+   `ops.alerts.testAlertReceivedOn` for each project whose errors go to this
+   bot.
 
 ## Cost
 
