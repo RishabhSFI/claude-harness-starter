@@ -43,6 +43,13 @@ describe('gate loop convergence', () => {
     assert.match(second, /draft PR/);
   });
 
+  test('a retry shows the clock and the stop rule', () => {
+    const sid = session();
+    writeFileSync(join(repo, '.claude', 'loop', `${sid}.json`), JSON.stringify({ goal: 'g', dir: repo, attempts: 0, started: new Date(Date.now() - 12 * 60_000).toISOString() }));
+    output('not ok 1 - login works\n');
+    assert.match(stop(sid), /Gate on for 12 min\. Stops at 5 tries or the same failure twice\./);
+  });
+
   test('different failures keep going', () => {
     const sid = session();
     output('not ok 1 - login works\n');

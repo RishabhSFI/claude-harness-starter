@@ -25,8 +25,8 @@
   pstack:poteto-mode skill and follow its playbook: design first, delegated
   build, independent review before the PR.
 - **Advisor checks.** Sonnet/Haiku workers start with `claude --advisor opus`.
-  Consult it before a plan locks, after the same error twice, and before done
-  (pstack review covers two). Haiku helpers: `reader` (reads), `test-runner` (runs tests through the queue).
+  Consult it after the same error twice and before done (pstack review covers
+  the second). Haiku helpers: `reader` (reads), `test-runner` (runs tests through the queue).
 - **Spend usage where it counts.**
   - One task per session. When a task ends in a PR, it's done; new work goes
     to a fresh session with a short brief, and the project's wiki page
@@ -35,8 +35,9 @@
     their own growth a helper writes findings and what is left to a hand-off
     file (notes folder or wiki page) and returns its path with a three-line
     summary. Read-only helpers return the summary inline.
-  - Keep the main chat small: hand building, big outputs to
-    subagents, long reads to `reader` (Haiku: searches, logs; diffs and PR
+  - Keep the main chat small: hand building that needs many reads or edits, and
+    big outputs, to subagents; a one-line change or a quick lookup stays in the
+    main chat. Long reads to `reader` (Haiku: searches, logs; diffs and PR
     reviews stay on Sonnet/Opus); summarize what comes back.
   - Chat history goes through the `history-reader` subagent (Haiku): other
     sessions' transcripts, cloud run events, `~/.claude/projects` files and

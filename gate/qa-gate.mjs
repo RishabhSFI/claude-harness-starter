@@ -256,6 +256,8 @@ try {
 
 state.attempts = (state.attempts || 0) + 1;
 const rules = (config.rules || []).map((r) => `- ${r}`).join("\n");
+const startedMs = Date.parse(state.started);
+const clock = startedMs ? `Gate on for ${Math.max(0, Math.round((Date.now() - startedMs) / 60_000))} min. ` : "";
 const goal = `Goal: ${state.goal}${rules ? `\nProject rules:\n${rules}` : ""}`;
 const names = steps.map(([n]) => n.replace(/ \(.*/, "")).join(", ");
 if (!failed) {
@@ -279,4 +281,4 @@ const giveUp = (why) => {
 };
 if (state.attempts >= max) giveUp(`still fails after ${max} tries.`);
 if (repeated) giveUp(`failed the same way twice in a row (${sig}), so more tries won't help.`);
-block(`Gate, try ${state.attempts} of ${max}: "${failed.name}" failed in ${dir}. ${goal}\nFix the cause, never the check, then end your turn again and the gate reruns.\nBefore you end your turn, append one line to ${deadFile} saying what you tried and what came of it, so later tries don't repeat it.${deadBlock}\n\n${tail(failed.out)}`);
+block(`Gate, try ${state.attempts} of ${max}: "${failed.name}" failed in ${dir}. ${clock}Stops at ${max} tries or the same failure twice. ${goal}\nFix the cause, never the check, then end your turn again and the gate reruns.\nBefore you end your turn, append one line to ${deadFile} saying what you tried and what came of it, so later tries don't repeat it.${deadBlock}\n\n${tail(failed.out)}`);
