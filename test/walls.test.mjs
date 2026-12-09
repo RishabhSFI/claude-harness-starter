@@ -448,9 +448,18 @@ describe('vercel', () => {
     allows('bash ok.sh', here);
     allows('npm run missing', here);
   });
+  test('vercel curl is refused in every form (it auto-creates a protection bypass secret)', () => {
+    const BYPASS = /Protection Bypass/;
+    for (const c of ['vercel curl /api', 'npx vercel curl /api', 'bunx vercel curl /api', 'npx -y vercel@latest curl /api', 'true && vercel curl /api', 'true; vercel curl /api', 'echo x | vercel curl /api', 'if true; then vercel curl /api; fi', '{ vercel curl /api; }', '! vercel curl /api', 'vercel --scope team curl /api', 'vercel --token abc --scope=team curl /api', 'vercel -S team curl /api', "sh -c 'vercel curl /api'", 'HARNESS_OWNER_GO_LIVE=1 vercel curl /api']) {
+      blocks(c, inLinked, BYPASS);
+      blocks(c, { cwd: join(tmp, 'plain') }, BYPASS);
+    }
+    blocks('vercel curl /api', inLinked, /get_access_to_vercel_url/);
+    for (const c of ['vercel ls', 'vercel inspect x', 'curl https://example.com/api', 'npx vercel ls', 'vercel --scope team ls']) allows(c, inLinked);
+  });
   test('the third review: setup flows, shell syntax, monorepo scripts, unlink-then-deploy', () => {
     const plain = { cwd: join(tmp, 'plain') };
-    for (const c of ['pull --yes', 'dev --yes', 'build --yes', 'curl /api --yes', 'git disconnect', 'env ls']) blocks(`vercel ${c}`, plain, NEW);
+    for (const c of ['pull --yes', 'dev --yes', 'build --yes', 'git disconnect', 'env ls']) blocks(`vercel ${c}`, plain, NEW);
     allows('vercel pull --yes', inLinked);
     allows('vercel dev --local', plain);
     blocks('{ vercel deploy --prod; }', inLinked, LIVE);

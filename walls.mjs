@@ -12,6 +12,7 @@
 //   6. `git push` (git aliases read first) or a `gh api` write (merges, refs, contents, GraphQL ref and commit mutations) to a
 //      branch projects.json declares public needs HARNESS_OWNER_PUSH=1 on that one command, set the same way; `gh api` calls
 //      that merge a PR, and GraphQL the wall can't read, are refused, so every PR merge goes through rule 3.
+//   7. `vercel curl` is refused for every session: it auto-creates a deployment-protection bypass secret on the project.
 // Any error of its own lets the command through (exit 0, no output), so a bug here never blocks all Bash.
 import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
@@ -819,12 +820,14 @@ function checkVercel(args, env, dir, deps) {
   // The folder is the one the command runs in (--cwd honored). Every go-live command's arguments are scanned too: a deployment URL, domain or project name can name the project.
   const production = (why, folder = cwdBase) => (goLive ? readyGate(folder, `\`vercel ${why}\``, args) : `\`vercel ${why}\` puts a site on the public internet. Only the owner can approve that: ask the owner in chat. The hub runs it after their go-ahead, with HARNESS_OWNER_GO_LIVE=1 on that one command. A worker deploys a preview (no --prod) to a project the owner already made.`);
 
+  if (sub === 'curl') return `\`vercel curl\` is refused for every session: it auto-creates a "Protection Bypass for Automation" secret on the project, which weakens the preview's login. Have the owner check the preview in their own browser, or use the Vercel MCP tools \`get_access_to_vercel_url\` / \`web_fetch_vercel_url\`.`;
+
   const made = [...VERCEL_CREATES].find((f) => p.flags.has(f));
   if (made) return `\`vercel ... ${made}\` creates a Vercel project: ${VERCEL_NO_PROJECT}. Deploy a preview to a project the owner already made and linked.`;
 
   if (sub === 'git' && second === 'connect') return production('git connect');
   // Each of these runs the "set up and link a new project" flow when the folder is not linked.
-  if (['pull', 'dev', 'build', 'curl', 'git', 'env'].includes(sub) && !(sub === 'dev' && p.flags.has('--local'))) {
+  if (['pull', 'dev', 'build', 'git', 'env'].includes(sub) && !(sub === 'dev' && p.flags.has('--local'))) {
     const cwdFlag = flag('--cwd');
     const base = typeof cwdFlag === 'string' ? (dir === null ? resolve(expandHome(cwdFlag)) : resolve(dir, expandHome(cwdFlag))) : dir;
     if (base === null || /[$`]/.test(expandHome(`${cwdFlag ?? ''}`)) || !deps.linked(base)) return `\`vercel ${sub}\` in ${base ?? 'a folder named by a variable'}, which has no .vercel/project.json, can set up and create a new Vercel project: ${VERCEL_NO_PROJECT}. Link the folder to the owner's project first: \`vercel link --yes --project <name>\`.`;
@@ -861,7 +864,7 @@ function checkVercel(args, env, dir, deps) {
   }
   if (sub === 'project') {
     if (second === 'add' || second === 'create') return `\`vercel project ${second}\` creates a Vercel project: ${VERCEL_NO_PROJECT}.`;
-    if (second === 'protection' && p.positionals[2] === 'disable') return '`vercel project protection disable` turns off Deployment Protection and makes the project public: only the owner does that. To see a protected preview use `vercel curl` or the owner\'s bypass, and leave protection on.';
+    if (second === 'protection' && p.positionals[2] === 'disable') return '`vercel project protection disable` turns off Deployment Protection and makes the project public: only the owner does that. To see a protected preview ask the owner to look in their own browser, or use the Vercel MCP `get_access_to_vercel_url`, and leave protection on.';
     return second === 'resume' ? production('project resume') : null;
   }
   if (sub === 'api') {
