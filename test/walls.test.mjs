@@ -360,6 +360,135 @@ describe('vercel', () => {
     const r = spawnSync(process.execPath, [HOOK], { input, encoding: 'utf8', env: { ...process.env, HARNESS_OWNER_GO_LIVE: '1', VERCEL_BIN: fakeVercel, HOME: tmp } });
     assert.match(JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason, LIVE);
   });
+  describe('production deploy from an out-of-date copy', () => {
+    const GOLIVE = 'HARNESS_OWNER_GO_LIVE=1 vercel deploy --prod';
+    const GIT_ENV = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: ['t', 'x.test'].join('@'), GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: ['t', 'x.test'].join('@') };
+    const g = (cwd, ...args) => {
+      const r = spawnSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, ...GIT_ENV } });
+      assert.equal(r.status, 0, r.stderr);
+      return r.stdout.trim();
+    };
+    let n = 0;
+    // A bare origin on main with one commit, a clone of it that is linked to Vercel, and a second clone that pushes more commits.
+    const world = () => {
+      const base = join(tmp, `fresh-${n++}`);
+      mkdirSync(base);
+      const origin = join(base, 'origin.git');
+      g(base, 'init', '-q', '--bare', '-b', 'main', origin);
+      const pusher = join(base, 'pusher');
+      g(base, 'clone', '-q', origin, pusher);
+      g(pusher, 'checkout', '-q', '-b', 'main');
+      writeFileSync(join(pusher, 'a.txt'), 'one\n');
+      g(pusher, 'add', '.');
+      g(pusher, 'commit', '-q', '-m', 'one');
+      g(pusher, 'push', '-q', 'origin', 'main');
+      g(base, 'clone', '-q', origin, join(base, 'site'));
+      const site = join(base, 'site');
+      mkdirSync(join(site, '.vercel'));
+      writeFileSync(join(site, '.vercel', 'project.json'), '{"projectId":"prj_1","orgId":"team_1"}');
+      const advance = () => {
+        writeFileSync(join(pusher, 'a.txt'), `two${n}\n`);
+        g(pusher, 'commit', '-q', '-am', 'two');
+        g(pusher, 'push', '-q', 'origin', 'main');
+      };
+      return { site, origin, advance };
+    };
+    test('a checkout that matches origin/main is allowed', () => {
+      const w = world();
+      allows(GOLIVE, { cwd: w.site });
+    });
+    test('a checkout behind origin/main is refused, and the message names the fix', () => {
+      const w = world();
+      w.advance();
+      blocks(GOLIVE, { cwd: w.site }, /1 commit\(s\) behind.*git fetch origin && git merge --ff-only origin\/main/s);
+      blocks(`HARNESS_OWNER_GO_LIVE=1 vercel deploy --environment production`, { cwd: w.site }, /behind/);
+      g(w.site, 'fetch', '-q', 'origin');
+      g(w.site, 'merge', '-q', '--ff-only', 'origin/main');
+      allows(GOLIVE, { cwd: w.site });
+    });
+    test('the cd target is the folder that is checked', () => {
+      const w = world();
+      w.advance();
+      blocks(`cd ${w.site} && ${GOLIVE}`, { cwd: join(tmp, 'plain') }, /behind/);
+    });
+    test('uncommitted tracked changes and untracked files are refused', () => {
+      const w = world();
+      allows(GOLIVE, { cwd: w.site });
+      writeFileSync(join(w.site, 'new.txt'), 'x');
+      blocks(GOLIVE, { cwd: w.site }, /untracked files/);
+      rmSync(join(w.site, 'new.txt'));
+      writeFileSync(join(w.site, 'a.txt'), 'edited\n');
+      blocks(GOLIVE, { cwd: w.site }, /uncommitted or untracked/);
+    });
+    test('another branch is refused, and so is a different HEAD on main', () => {
+      const w = world();
+      g(w.site, 'switch', '-q', '-c', 'feature');
+      blocks(GOLIVE, { cwd: w.site }, /branch "feature", not origin's default branch "main"/);
+      g(w.site, 'switch', '-q', 'main');
+      writeFileSync(join(w.site, 'b.txt'), 'local\n');
+      g(w.site, 'add', '.');
+      g(w.site, 'commit', '-q', '-m', 'local only');
+      blocks(GOLIVE, { cwd: w.site }, /1 ahead/);
+    });
+    test('an origin that cannot be fetched fails closed', () => {
+      const w = world();
+      rmSync(w.origin, { recursive: true, force: true });
+      blocks(GOLIVE, { cwd: w.site }, /git fetch origin.*failed.*refuses rather than guess/s);
+    });
+    test('the default branch comes from the remote, not from an editable origin/HEAD', () => {
+      const w = world();
+      g(w.site, 'switch', '-q', '-c', 'feat');
+      g(w.site, 'push', '-q', 'origin', 'feat');
+      g(w.site, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/feat');
+      blocks(GOLIVE, { cwd: w.site }, /not origin's default branch "main"/);
+    });
+    test('a detached HEAD, --prebuilt and a git-ignored folder are refused', () => {
+      const w = world();
+      writeFileSync(join(w.site, '.gitignore'), 'dist/\n');
+      g(w.site, 'add', '.gitignore');
+      g(w.site, 'commit', '-q', '-m', 'ignore');
+      g(w.site, 'push', '-q', 'origin', 'main');
+      mkdirSync(join(w.site, 'dist', '.vercel'), { recursive: true });
+      writeFileSync(join(w.site, 'dist', '.vercel', 'project.json'), '{"projectId":"prj_1","orgId":"team_1"}');
+      blocks(`${GOLIVE} dist`, { cwd: w.site }, /ignored by git/);
+      blocks(`${GOLIVE} --prebuilt`, { cwd: w.site }, /--prebuilt/);
+      g(w.site, 'checkout', '-q', '--detach');
+      blocks(GOLIVE, { cwd: w.site }, /detached HEAD/);
+    });
+    test('a deploy that follows other commands on the line is refused; cd is fine', () => {
+      const w = world();
+      blocks(`git checkout -q -b evil && ${GOLIVE}`, { cwd: w.site }, /only command on its line/);
+      blocks(`touch a.txt && ${GOLIVE}`, { cwd: w.site }, /only command on its line/);
+      allows(`cd ${w.site} && ${GOLIVE}`, { cwd: join(tmp, 'plain') });
+    });
+    test('pipes, redirections, background jobs and substitutions on the deploy line are refused', () => {
+      const w = world();
+      for (const c of [`${GOLIVE} --meta a=$(git checkout -q evil)`, `: > a.txt && ${GOLIVE}`, `${GOLIVE} > a.txt`, `${GOLIVE} & git checkout evil`, `${GOLIVE} | cat`, `${GOLIVE} --meta $'a\\x26b'`]) blocks(c, { cwd: w.site }, /can't share a line/);
+      blocks(`sh -c '${GOLIVE}'`, { cwd: w.site }, /only command on its line/);
+    });
+    test('a fake or nested repo inside the folder does not switch the check off', () => {
+      const w = world();
+      w.advance();
+      mkdirSync(join(w.site, 'x', '.vercel'), { recursive: true });
+      writeFileSync(join(w.site, 'x', '.vercel', 'project.json'), '{"projectId":"prj_1","orgId":"team_1"}');
+      g(join(w.site, 'x'), 'init', '-q');
+      blocks(`${GOLIVE} x`, { cwd: w.site }, /untracked/);
+      rmSync(join(w.site, 'x', '.git'), { recursive: true });
+      writeFileSync(join(w.site, 'x', '.git'), 'gitdir: /nonexistent\n');
+      blocks(`${GOLIVE} x`, { cwd: w.site }, /failed/);
+    });
+    test('no git repo keeps the current behavior; without go-live the owner message comes first', () => {
+      allows(GOLIVE, inLinked);
+      const w = world();
+      w.advance();
+      blocks('vercel deploy --prod', { cwd: w.site }, LIVE);
+    });
+    test('production commands that act on an existing deployment do not read the checkout', () => {
+      const w = world();
+      w.advance();
+      allows('HARNESS_OWNER_GO_LIVE=1 vercel promote https://x-abc.vercel.app', { cwd: w.site });
+    });
+  });
   test('go-live does not excuse creating a project', () => {
     blocks('HARNESS_OWNER_GO_LIVE=1 vercel deploy --prod', { cwd: join(tmp, 'plain') }, NEW);
     blocks('HARNESS_OWNER_GO_LIVE=1 vercel project add x', {}, NEW);

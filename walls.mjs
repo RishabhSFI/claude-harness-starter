@@ -306,6 +306,81 @@ function git(cwd, args) {
   return r.status === 0 ? r.stdout.trim() : null;
 }
 
+const FRESH_FIX = (b) => `Fix: \`git switch ${b} && git fetch origin && git merge --ff-only origin/${b}\`, then check that \`git rev-parse HEAD origin/${b}\` prints the same commit twice, and run the deploy again.`;
+
+/**
+ * Is the checkout a production deploy would build from exactly origin's default branch? Fetches first.
+ * @returns {{ok: true} | {problem: string} | null} null when there is no git repo or no origin to compare with
+ */
+export function checkDeployFreshness(dir) {
+  // One verdict per folder per hook call: two deploys on one line must not each pay for a fetch.
+  if (freshnessCache.has(dir)) return freshnessCache.get(dir);
+  const v = freshnessOf(dir);
+  freshnessCache.set(dir, v);
+  return v;
+}
+const freshnessCache = new Map();
+
+// Git with the hook's own environment cleaned: no GIT_DIR or GIT_WORK_TREE from outside, no index rewrite, no prompts, no waiting on an ssh host-key question.
+const cleanGitEnv = () => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_'))), GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: 'ssh -o BatchMode=yes -o ConnectTimeout=10' });
+const runGit = (top, args, cap = 5000) => {
+  const timeout = Math.min(cap, vercelDeadline - Date.now());
+  if (timeout < 1000) return { status: null, stdout: '', stderr: 'the hook time budget ran out', budget: true };
+  return spawnSync('git', ['-C', top, ...args], { encoding: 'utf8', timeout, env: cleanGitEnv() });
+};
+
+const hasGitMarker = (d) => {
+  for (let at = resolve(d); ; at = dirname(at)) {
+    if (existsSync(join(at, '.git'))) return true;
+    if (dirname(at) === at) return false;
+  }
+};
+
+function freshnessOf(dir) {
+  const fail = (what, reason) => ({ problem: `${what} failed in ${dir} (${String(reason || 'no reason given').replace(/\s+/g, ' ').trim().slice(0, 160)}), so the wall can't tell whether this copy is current. It refuses rather than guess. Get online or fix the repo, run \`git fetch origin && git merge --ff-only origin/<default branch>\`, then deploy again.` });
+  const out = (r) => (r.status === 0 ? r.stdout.trim() : null);
+  const toplevel = (d) => {
+    const r = runGit(d, ['rev-parse', '--show-toplevel']);
+    return r.status === 0 ? r.stdout.trim() : r;
+  };
+  let top = toplevel(dir);
+  if (typeof top !== 'string') {
+    // Only a folder with no .git anywhere above it counts as "no repo": a broken .git or a timeout must not switch the check off.
+    return hasGitMarker(dir) ? fail('`git rev-parse`', top.stderr || top.error?.message) : null;
+  }
+  // A repo with no origin (even a nested `git init`) has nothing to compare with: the enclosing repo, if any, is the one checked.
+  for (;;) {
+    const remoteUrl = runGit(top, ['remote', 'get-url', 'origin']);
+    if (remoteUrl.status === 0) break;
+    const remotes = runGit(top, ['remote']);
+    if (remoteUrl.budget || remotes.status !== 0) return fail('`git remote get-url origin`', remoteUrl.stderr || remotes.stderr);
+    if (remotes.stdout.split('\n').includes('origin')) return fail('`git remote get-url origin`', remoteUrl.stderr);
+    const up = toplevel(dirname(top));
+    if (typeof up !== 'string') return up.budget ? fail('`git rev-parse`', up.stderr) : null;
+    top = up;
+  }
+  const fetched = runGit(top, ['fetch', '--quiet', '--no-recurse-submodules', 'origin'], 20_000);
+  if (fetched.status !== 0) return fail('`git fetch origin`', fetched.stderr || fetched.error?.message);
+  // Ask the remote for its default branch: the local origin/HEAD is never updated by fetch and can be edited.
+  const ls = runGit(top, ['ls-remote', '--symref', 'origin', 'HEAD'], 20_000);
+  const def = ls.status === 0 ? ls.stdout.match(/^ref: refs\/heads\/(\S+)\s+HEAD/m)?.[1] ?? null : null;
+  if (!def) return fail('`git ls-remote --symref origin HEAD`', ls.stderr || 'origin names no default branch');
+  const branch = out(runGit(top, ['symbolic-ref', '--quiet', '--short', 'HEAD']));
+  if (branch !== def) return { problem: `${top} is on ${branch ? `branch "${branch}"` : 'a detached HEAD'}, not origin's default branch "${def}". ${FRESH_FIX(def)}` };
+  // A folder git ignores (a build output with its own link) is not covered by the checkout's state.
+  if (dir !== top && runGit(top, ['check-ignore', '-q', dir]).status === 0) return { problem: `${dir} is ignored by git, so its content is not what is on ${def}. Deploy from the repo's own folder: ${FRESH_FIX(def)}` };
+  const status = runGit(top, ['status', '--porcelain', '--untracked-files=all', '--ignore-submodules=none', '--', '.', ':(exclude,glob)**/.vercel/**']);
+  if (status.status !== 0) return fail('`git status`', status.stderr);
+  if (status.stdout.trim()) return { problem: `${top} has uncommitted or untracked files, so what would go live is not what is on ${def}. Commit them through a PR or discard them, then ${FRESH_FIX(def)}` };
+  const head = out(runGit(top, ['rev-parse', 'HEAD']));
+  const remote = out(runGit(top, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${def}`]));
+  if (!head || !remote) return { problem: `origin/${def} is missing in ${top} after the fetch. ${FRESH_FIX(def)}` };
+  if (head === remote) return { ok: true };
+  const behind = out(runGit(top, ['rev-list', '--count', `HEAD..${remote}`]));
+  const ahead = out(runGit(top, ['rev-list', '--count', `${remote}..HEAD`]));
+  return { problem: `${top} is not at origin/${def}: ${behind ?? '?'} commit(s) behind and ${ahead ?? '?'} ahead (HEAD ${head.slice(0, 9)}, origin/${def} ${remote.slice(0, 9)}). ${FRESH_FIX(def)}` };
+}
+
 /** The default deps: real git and the real pr-check. Tests swap pr-check through GH_BIN (cos-tools reads it). */
 export const realDeps = {
   originUrl: (cwd) => git(cwd, ['remote', 'get-url', 'origin']),
@@ -344,6 +419,7 @@ export const realDeps = {
       return null;
     }
   },
+  deployFreshness: (dir) => checkDeployFreshness(dir),
   branch: (cwd) => git(cwd, ['symbolic-ref', '--quiet', '--short', 'HEAD']),
   branchExists: (cwd, name) => git(cwd, ['rev-parse', '--verify', '--quiet', `refs/heads/${name}`]) !== null,
   configAll: (cwd, key) => git(cwd, ['config', '--get-all', key])?.split('\n') ?? [],
@@ -377,6 +453,11 @@ const PROTECTED_TYPES = new Set(['all', 'preview', 'prod_deployment_urls_and_all
 // Vercel lookups share one time budget per hook call, kept well under the 45s hook timeout: a killed hook lets the command run.
 let vercelDeadline = 0;
 let vercelIdsNamed = false;
+let lineSawOther = false;
+let deployPrior = false;
+let lineText = '';
+const LINE_HAS_PLUMBING = /[`<>|]|\$[('"]|(?<!&)&(?!&)/;
+const HARMLESS_BEFORE = new Set(['cd', 'pushd', 'popd', 'export', 'true', ':', 'set', 'unset']);
 // A shell startup file can export the ids for every later command, where no one command shows them.
 const rcNamesVercelIds = () => ['.zshenv', '.zshrc', '.zprofile', '.bashrc', '.bash_profile', '.profile'].some((f) => {
   try {
@@ -826,6 +907,14 @@ function checkVercel(args, env, dir, deps) {
     if (v?.error) return `${why} was stopped: ${v.error}.`;
     return v && !v.ok ? goLiveBlockMessage(v, why) : null;
   };
+  // A production deploy builds the working tree, so it must be exactly origin's default branch. Other production commands act on an existing deployment, not the checkout.
+  const fresh = (folder) => {
+    if (LINE_HAS_PLUMBING.test(lineText)) return '`vercel deploy` for production can\'t share a line with a pipe, a redirection, a background `&`, a command substitution or a dollar-quote string (these characters count even inside quotes): those can change the folder while the deploy reads it. Write the deploy as a plain `cd <folder> && HARNESS_OWNER_GO_LIVE=1 vercel deploy --prod`.';
+    if (deployPrior) return '`vercel deploy` for production must be the only command on its line, apart from `cd` (a wrapper such as `sh -c` or `npm run` counts too: call vercel directly): an earlier command (a checkout, a merge, a file write) can change the folder after the wall checked it. Run those first, then run the deploy on its own.';
+    if (p.flags.has('--prebuilt')) return '`vercel deploy --prebuilt --prod` uploads a build made earlier, possibly from another branch, so the wall can\'t tie it to this checkout. Deploy from source: `vercel deploy --prod` in an up-to-date checkout of the default branch.';
+    const v = folder ? deps.deployFreshness?.(folder) : null;
+    return v?.problem ? `\`vercel deploy\` for production was stopped: ${v.problem}` : null;
+  };
   // The folder is the one the command runs in (--cwd honored). Every go-live command's arguments are scanned too: a deployment URL, domain or project name can name the project.
   const production = (why, folder = cwdBase) => (goLive ? readyGate(folder, `\`vercel ${why}\``, args) : `\`vercel ${why}\` puts a site on the public internet. Only the owner can approve that: ask the owner in chat. The hub runs it after their go-ahead, with HARNESS_OWNER_GO_LIVE=1 on that one command. A worker deploys a preview (no --prod) to a project the owner already made.`);
 
@@ -853,8 +942,8 @@ function checkVercel(args, env, dir, deps) {
     }
     const environment = String(flag('--environment', '--target') ?? '').toLowerCase();
     // The raw words too, so a flag the parser took for a value's partner still counts.
-    if (p.flags.has('--prod') || args.includes('--prod') || environment === 'production') return production(environment === 'production' ? 'deploy --environment production' : 'deploy --prod', target);
-    if (goLive) return deps.vercelProject(target)?.hasProduction ? null : readyGate(target, '`vercel deploy` (the first deploy of a project goes to production)');
+    if (p.flags.has('--prod') || args.includes('--prod') || environment === 'production') return production(environment === 'production' ? 'deploy --environment production' : 'deploy --prod', target) ?? fresh(target);
+    if (goLive) return deps.vercelProject(target)?.hasProduction ? null : readyGate(target, '`vercel deploy` (the first deploy of a project goes to production)') ?? fresh(target);
     if (vercelIdsNamed || rcNamesVercelIds() || env.VERCEL_PROJECT_ID || env.VERCEL_ORG_ID || process.env.VERCEL_PROJECT_ID || process.env.VERCEL_ORG_ID) return "`vercel deploy` with VERCEL_PROJECT_ID or VERCEL_ORG_ID set deploys to the project those name, not the one in .vercel/project.json, so the wall can't check it. This line (or a shell startup file such as ~/.zshenv) sets or may set them. Remove them and deploy from the folder linked to the owner's project.";
     const project = deps.vercelProject(target);
     if (!project) return `\`vercel deploy\` in ${target}: the wall could not read this project's settings from Vercel (\`vercel api /v9/projects/<projectId>\`), so it can't tell whether the deploy would be public. Check that you are logged in and that .vercel/project.json names the owner's project, then try again, or ask the owner.`;
@@ -1258,7 +1347,10 @@ export function decide(command, cwd, deps = realDeps, depth = 0, inherited = {})
     scriptBudget = 60;
     vercelDeadline = Date.now() + 30_000;
     vercelLookups.clear();
+    freshnessCache.clear();
     vercelIdsNamed = false;
+    lineSawOther = false;
+    lineText = command;
     lineAliases = new Map();
   }
   // `export VERCEL_PROJECT_ID=...` earlier in the line (or in a script) points the CLI at another project. Quotes and
@@ -1301,6 +1393,8 @@ export function decide(command, cwd, deps = realDeps, depth = 0, inherited = {})
     }
     const name = basename(words[0]);
     const args = words.slice(1);
+    deployPrior = lineSawOther;
+    if (!HARMLESS_BEFORE.has(name)) lineSawOther = true;
     if (name === 'popd') {
       dir = null;
       continue;
