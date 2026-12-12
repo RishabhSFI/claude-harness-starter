@@ -1,5 +1,11 @@
 # Rules for every session
 
+- **Write in STE.** Write all text for the owner and for agents in
+  Simplified Technical English: chat, reports, briefs, hand-offs, wiki, PRs,
+  commits, docs. Use one topic per sentence, active voice, and one word per
+  meaning. Keep steps to 20 words and descriptions to 25. Cut filler.
+  Names and domain terms are allowed. Customer copy (games, stores, sites,
+  marketing, emails to customers) is exempt. Detail: pstack:technical-writing.
 - **Right folder first.** If the request is about a project in
   `~/Projects/claude-harness/projects.json` and this session is in another
   folder, say so in the first reply and offer to switch (change_directory)

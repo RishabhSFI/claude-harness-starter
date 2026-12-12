@@ -120,7 +120,7 @@ adds roles, counts, phases, process steps or questions they didn't raise. A
 gap left open goes in as "ask the owner, don't decide": a list of
 questions for the worker to bring back. Your ideas go under "Not asked,
 suggested: offer, don't build". The worker also has the global rules (phone
-use, security audit, review sizing, chat size, helper hand-offs, turn ends, history reading,
+use, STE writing, security audit, review sizing, chat size, helper hand-offs, turn ends, history reading,
 GitHub), so the brief omits them.
 
 ```
