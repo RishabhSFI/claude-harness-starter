@@ -203,9 +203,9 @@ export function evaluatePr(pr, { allowNoChecks = false, publicBase = null, appro
   const files = (pr?.files ?? []).map((f) => (typeof f === 'string' ? f : f?.path ?? '')).filter(Boolean);
   const risk = riskOf(pr, files);
   // The whole scope verdict goes (its model is not the code reviewer's), and "Opus was out of usage" is not an Opus review.
-  const opus = reviewLines.some((l) => /\bopus\b(?![^\n]{0,12}\b(?:was\b|unavailable|out of|failed|skipped|did not|didn't))/i.test(l.replace(/scope[\s-]review(?:er)?\b[^;\n]*/gi, '')));
+  const strong = reviewLines.some((l) => /\b(?:opus|gemini(?:[\s-]+[\d.]+)?[\s-]+pro)\b(?![^\n]{0,12}\b(?:was\b|unavailable|out of|failed|skipped|did not|didn't))/i.test(l.replace(/scope[\s-]review(?:er)?\b[^;\n]*/gi, '')));
   if (!risk) add('review-model', 'n/a', `under ${RISKY_LINES} lines, no risky paths: a Sonnet review is enough`);
-  else add('review-model', opus ? 'pass' : 'FAIL', opus ? `risky (${risk}) and a review line names Opus` : `risky (${risk}) but no review line names Opus. A risky diff needs an Opus reviewer: run one on the final diff and name it ("Independent review: <reviewer>, Opus")`);
+  else add('review-model', strong ? 'pass' : 'FAIL', strong ? `risky (${risk}) and a review line names Opus or Gemini Pro` : `risky (${risk}) but no review line names Opus or Gemini Pro. A risky diff needs an Opus reviewer (Antigravity: Gemini Pro): run one on the final diff and name it ("Independent review: <reviewer>, Opus")`);
 
   const base = pr?.baseRefName ? `"${pr.baseRefName}"` : 'the base branch';
   const open = ledger.openQuestions;

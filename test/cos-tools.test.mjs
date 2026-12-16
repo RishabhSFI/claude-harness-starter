@@ -63,6 +63,13 @@ describe('pr-check', () => {
     assert.ok(failing(evaluatePr(good({ body: scopeOnly, additions: 400 })), 'review-model'), 'an Opus scope review is not the code review');
     const sameLine = sonnet.replace(/^Code review:.*$/m, 'Reviewers: thermo-nuclear subagent (Sonnet); Scope review: pass (scope subagent, Opus)');
     assert.ok(failing(evaluatePr(good({ body: sameLine, additions: 400 })), 'review-model'), 'an Opus scope verdict on the code review line does not count');
+    const gemini = sonnet.replace(/^Code review:.*$/m, 'Independent review: Final Pro Code Reviewer (Gemini pro) on 0799bd1, PASS');
+    assert.equal(line(evaluatePr(good({ body: gemini, additions: 400 })), 'review-model').status, 'pass', 'an Antigravity Gemini Pro review passes it');
+    for (const m of ['Gemini 3 Pro', 'gemini-3.1-pro']) assert.equal(line(evaluatePr(good({ body: sonnet.replace(/^Code review:.*$/m, `Independent review: reviewer (${m})`), additions: 400 })), 'review-model').status, 'pass', m);
+    const geminiScope = sonnet.replace(/^Code review:.*$/m, 'Reviewers: subagent (Sonnet); Scope review: pass (scope subagent, Gemini Pro)');
+    assert.ok(failing(evaluatePr(good({ body: geminiScope, additions: 400 })), 'review-model'), 'a Gemini Pro scope verdict does not count');
+    const flash = sonnet.replace(/^Code review:.*$/m, 'Independent review: reviewer (Gemini flash)');
+    assert.ok(failing(evaluatePr(good({ body: flash, additions: 400 })), 'review-model'), 'Gemini Flash is not a strong reviewer');
     const outOfUsage = sonnet.replace(/^Code review:.*$/m, 'Independent review: Sonnet subagent (Opus was out of usage)');
     assert.ok(failing(evaluatePr(good({ body: outOfUsage, additions: 400 })), 'review-model'), '"Opus was out of usage" is not an Opus review');
     for (const ok of ['Independent review: Opus, which is thorough', 'Reviewed by Opus - not blocking', 'Scope review: pass (x, Sonnet); Code review: Opus subagent']) {
