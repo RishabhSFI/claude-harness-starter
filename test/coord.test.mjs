@@ -24,9 +24,9 @@ test('openLoops lists recent unfinished loops and skips done, old, gone, pstack 
   assert.deepEqual(openLoops(join(dir, 'missing')), []);
 });
 
-test('harnessWorktrees keeps only claude/ and agy/ branches', () => {
-  const porcelain = 'worktree /a\nbranch refs/heads/main\n\nworktree /b\nbranch refs/heads/claude/coord-check\n\nworktree /c\nbranch refs/heads/agy/review\n\nworktree /d\nbranch refs/heads/task/x\n';
-  assert.deepEqual(harnessWorktrees(porcelain).map((w) => w.branch), ['claude/coord-check', 'agy/review']);
+test('harnessWorktrees keeps claude/, agy/ and task/ branches only', () => {
+  const porcelain = 'worktree /a\nbranch refs/heads/main\n\nworktree /b\nbranch refs/heads/claude/coord-check\n\nworktree /c\nbranch refs/heads/agy/review\n\nworktree /d\nbranch refs/heads/task/x\n\nworktree /e\nbranch refs/heads/feature/y\n';
+  assert.deepEqual(harnessWorktrees(porcelain).map((w) => w.branch), ['claude/coord-check', 'agy/review', 'task/x']);
   assert.equal(harnessWorktrees(porcelain)[0].path, '/b');
 });
 

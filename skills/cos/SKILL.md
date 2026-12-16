@@ -65,7 +65,7 @@ with how long each has waited.
 
 ## On every /cos (and the first message of a hub session)
 
-The session-start hook runs `node H/cos.mjs coord`: recent claude and agy claims, open loops, claude/ and agy/ worktrees, and open PRs. Antigravity also runs `/cos` on these files. Before you start any item, check that list. If the hook did not run, run the command by hand and tell the owner. Claim each item in `owner-requests.md` as `- <date> <time> claude | ...`, and re-read the file right before you write. Use `claude/` branches; Antigravity uses `agy/`.
+The session-start hook runs `node H/cos.mjs coord`: recent claude and agy claims, open loops, claude/, agy/ and task/ worktrees, and open PRs. Antigravity also runs `/cos` on these files. Before you start any item, check that list. If the hook did not run, run the command by hand and tell the owner. Claim each item in `owner-requests.md` as `- <date> <time> claude | ...`, and re-read the file right before you write. Use `claude/` branches. Antigravity workers make `task/` branches through `gate/worktree.sh`; the owner keeps that name.
 
 1. Run `node H/cos.mjs status`. Its lines are explained in reference.md,
    "Status details", which also covers a misfiled session (title about one
