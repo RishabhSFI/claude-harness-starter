@@ -95,6 +95,7 @@ const [harness, file, dry] = process.argv.slice(2);
 // folder) so a rerun replaces it instead of adding a second one.
 const HOOKS = [
   { event: 'UserPromptSubmit', command: `node "${harness}/cos.mjs" hook`, timeout: 5, ours: /cos\.mjs"? hook$/ },
+  { event: 'SessionStart', command: `node "${harness}/cos.mjs" coord --hook`, timeout: 30, ours: /cos\.mjs"? coord --hook$/ },
   { event: 'Stop', command: `node "${harness}/gate/qa-gate.mjs"`, timeout: 1800, ours: /gate\/qa-gate\.mjs"?$/ },
   { event: 'PreToolUse', matcher: 'Bash', command: `node "${harness}/walls.mjs"`, timeout: 45, ours: /\/walls\.mjs"?$/ },
 ];
