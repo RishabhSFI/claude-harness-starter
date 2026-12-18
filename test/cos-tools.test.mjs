@@ -144,6 +144,17 @@ describe('pr-check', () => {
     assert.equal(evaluatePr(good({ body: BODY.replace(/^Phone screenshots.*$/m, ''), files: [{ path: 'src/api.ts' }] })).lines.find((l) => l.name === 'phone-shots').status, 'n/a');
   });
 
+  test('red-team line only flags, never fails (RISKY_PATH or REDTEAM_PATH match)', () => {
+    assert.equal(line(evaluatePr(good()), 'red-team').status, 'n/a');
+    const tok = evaluatePr(good({ files: [{ path: 'lib/token.ts' }, { path: 'app/page.tsx' }] }));
+    assert.equal(line(tok, 'red-team').status, 'FLAG');
+    assert.match(line(tok, 'red-team').note, /matches 1 paths: run the red-team skill in diff mode \(15 min\) before the merge ask/);
+    const both = evaluatePr(good({ files: [{ path: 'lib/auth.ts' }, { path: 'lib/token.ts' }] }));
+    assert.match(line(both, 'red-team').note, /matches 2 paths/);
+    assert.equal(both.lines.some((l) => l.name === 'red-team' && l.status === 'FAIL'), false);
+    assert.equal(evaluatePr(good({ files: [{ path: 'lib/details.ts' }] })).lines.find((l) => l.name === 'red-team').status, 'n/a');
+  });
+
   test('all-skipped or all-neutral checks do not pass; neutral beside a success does', () => {
     const skipped = [{ name: 'a', status: 'COMPLETED', conclusion: 'SKIPPED' }, { name: 'b', status: 'COMPLETED', conclusion: 'NEUTRAL' }];
     assert.ok(failing(evaluatePr(good({ statusCheckRollup: skipped })), 'checks'));

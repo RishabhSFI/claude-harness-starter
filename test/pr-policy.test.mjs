@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { resolveApproval, reviewsOf, reviewClean, reviewMarker, reviewOfHead, stewardMarker, stewardTries, tierOf } from '../pr-policy.mjs';
+import { REDTEAM_PATH, redteamPaths, resolveApproval, reviewsOf, reviewClean, reviewMarker, reviewOfHead, stewardMarker, stewardTries, tierOf } from '../pr-policy.mjs';
 import { mkdtempSync as mkKeyDir } from 'node:fs';
 import { tmpdir as keyTmp } from 'node:os';
 import { join as keyJoin } from 'node:path';
@@ -75,5 +75,19 @@ describe('markers', () => {
     } finally {
       process.env.HARNESS_STEWARD_KEY_FILE = saved;
     }
+  });
+});
+
+describe('redteamPaths', () => {
+  test('matches paths where a hostile-user pass pays off', () => {
+    for (const f of ['lib/roles.ts', 'db/tenant-isolation.sql', 'app/s/[tenant]/page.tsx', 'api/upload/route.ts', 'app/docs/page.tsx', 'lib/files.ts', 'app/portal/page.tsx', 'public/app.js', 'lib/token.ts', 'app/intake/form.tsx', 'lib/ai/chat.ts', 'lib/ai.ts']) {
+      assert.ok(REDTEAM_PATH.test(f), f);
+    }
+  });
+  test('does not match unrelated words', () => {
+    for (const f of ['lib/details.ts', 'lib/maintain.ts', 'src/main.ts', 'lib/rail.ts', 'app/page.tsx', 'src/fileshare.ts']) {
+      assert.ok(!REDTEAM_PATH.test(f), f);
+    }
+    assert.deepEqual(redteamPaths(['lib/details.ts', 'lib/token.ts']), ['lib/token.ts']);
   });
 });

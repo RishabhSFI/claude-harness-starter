@@ -31,6 +31,8 @@ const signed = (a, key) => createHmac('sha256', key).update(`review|${a.commit}|
 // Size reviews: a Sonnet reviewer is enough for small, low-risk diffs; Opus for large or risky ones (about 150 lines, or auth, money, data deletion or merge logic).
 export const RISKY_LINES = 150;
 export const RISKY_PATH = /auth|login|passw|secret|session|jwt|cookie|middleware|crypto|\.env|\brls\b|polic|permission|payment|billing|stripe|invoice|payout|refund|accounting|money|wallet|delete|purge|migration|\.sql$|merge/i;
+export const REDTEAM_PATH = /(^|[^a-z0-9])(roles?|isolation|tenants?|uploads?|docs|files|portal|public|tokens?|intake|ai)([^a-z0-9]|$)|s\/\[tenant\]/i;
+export const redteamPaths = (files) => files.filter((f) => REDTEAM_PATH.test(f));
 // Paths that are not "risky" for the Opus rule but still need the owner's eye: CI, deploy and harness guard files.
 const SENSITIVE_PATH = /(^|\/)\.(github|claude|husky)\/|(^|\/)AGENTS\.md|(^|\/)\.npmrc|(^|\/)\.mcp\.json|(^|\/)\.(codex|agents|cursor|vscode)\/|GEMINI\.md|CLAUDE\.local\.md|\.pnpmfile|\.pre-commit-config|\.gitlab-ci|(yarn|pnpm)-lock|requirements[^/]*\.txt|(^|\/)(Cargo\.(toml|lock)|go\.(mod|sum)|pyproject\.toml|poetry\.lock|uv\.lock|Pipfile(\.lock)?|Gemfile(\.lock)?|bun\.lockb?|\.cursorrules)$|(^|\/)Makefile|netlify\.toml|next\.config\.|(^|\/)supabase\/functions\/|vercel\.json|(^|\/)walls\.mjs|(^|\/)cos\.mjs|projects\.json|(^|\/)CLAUDE\.md|(^|\/)gate\.json|package(-lock)?\.json|Dockerfile/i;
 const DOC_FILE = /\.(md|rst)$/i;

@@ -38,5 +38,6 @@ Enforcer kinds: **hook** (Claude Code runs it; a block stops the tool call),
 | Publishing the starter | `make-starter.mjs` refuses to publish when its leak scan finds anything; nothing runs `publish-starter` after a merge | check (partial) |
 | GitHub: your own repo only | `walls.mjs`: `git push` only to `origin`, `gh pr`/`gh repo` only with `-R <origin>` | hook |
 | Lessons on the right layer | the daily review's ledger (rung per row) and this table | review |
+| Red team on risky PRs | red-team skill, on command and on risky diffs | review |
 | All my projects at once goes to `/cos` | nothing | nothing |
 | `global/CLAUDE.md` stays under 7700 bytes, the cos skill under 17 KB | `test/cos-tools.test.mjs` | test |

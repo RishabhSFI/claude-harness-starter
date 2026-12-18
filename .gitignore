@@ -4,6 +4,8 @@ __pycache__/
 .claude/security-audit/
 .claude/secrets-cache.json
 cos.config.json
+reports/redteam-*
+.DS_Store
 
 # Your files. The starter never ships them; they are yours to keep. Track them in
 # your own private repo with `git add -f <file>` once, or leave them local.

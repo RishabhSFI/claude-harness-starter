@@ -13,7 +13,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkLedger, section, unfenced } from './scope-check.mjs';
-import { DEFAULT_APPROVAL, RISKY_LINES, resolveApproval, reviewClean, reviewOfHead, riskOf, tierOf } from './pr-policy.mjs';
+import { DEFAULT_APPROVAL, RISKY_LINES, RISKY_PATH, redteamPaths, resolveApproval, reviewClean, reviewOfHead, riskOf, tierOf } from './pr-policy.mjs';
 
 export { RISKY_LINES, riskOf };
 
@@ -206,6 +206,10 @@ export function evaluatePr(pr, { allowNoChecks = false, publicBase = null, appro
   const strong = reviewLines.some((l) => /\b(?:opus|gemini(?:[\s-]+[\d.]+)?[\s-]+pro)\b(?![^\n]{0,12}\b(?:was\b|unavailable|out of|failed|skipped|did not|didn't))/i.test(l.replace(/scope[\s-]review(?:er)?\b[^;\n]*/gi, '')));
   if (!risk) add('review-model', 'n/a', `under ${RISKY_LINES} lines, no risky paths: a Sonnet review is enough`);
   else add('review-model', strong ? 'pass' : 'FAIL', strong ? `risky (${risk}) and a review line names Opus or Gemini Pro` : `risky (${risk}) but no review line names Opus or Gemini Pro. A risky diff needs an Opus reviewer (Antigravity: Gemini Pro): run one on the final diff and name it ("Independent review: <reviewer>, Opus")`);
+
+  const rt = [...new Set([...files.filter((f) => RISKY_PATH.test(f)), ...redteamPaths(files)])];
+  if (!rt.length) add('red-team', 'n/a', 'no risky or red-team paths');
+  else add('red-team', 'FLAG', `matches ${rt.length} paths: run the red-team skill in diff mode (15 min) before the merge ask`);
 
   const base = pr?.baseRefName ? `"${pr.baseRefName}"` : 'the base branch';
   const open = ledger.openQuestions;
