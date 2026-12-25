@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
-import { evaluatePr } from '../cos-tools.mjs';
+import { evaluatePr, runPrCheck } from '../cos-tools.mjs';
 import { planPr, renderSweep, runAutoMerge, runMarker, sweep } from '../pr-sweep.mjs';
 import { reviewMarker, stewardMarker } from '../pr-policy.mjs';
 import { decide } from '../walls.mjs';
@@ -13,7 +13,10 @@ import { join as keyJoin } from 'node:path';
 process.env.HARNESS_STEWARD_KEY_FILE = keyJoin(mkKeyDir(keyJoin(keyTmp(), 'steward-key-')), 'key');
 
 const H = 'c'.repeat(40);
-const BODY = `## Asked vs delivered
+const BODY = `Built by: Claude Code, Sonnet
+Risk: no
+
+## Asked vs delivered
 
 Asked:
 > "Fix the page."
@@ -71,6 +74,8 @@ describe('pr-check auto-merge line', () => {
     no(pr(), { harnessRepo: true }, /harness's own repo/);
     no(pr(), { approval: { autoMerge: false, routineMaxLines: 150, riskyPaths: [] } }, /auto-merge is off/);
     no(pr({ body: BODY.replace('Open questions for the owner:\n- none', 'Open questions for the owner:\n- Who wins?') }), {}, /open owner questions/);
+    no(pr({ files: [{ path: 'lib/token.ts' }] }), {}, /red-team flagged/);
+    no(pr({ files: [{ path: 'lib/apiKey.ts' }] }), {}, /red-team flagged/);
     no(pr({ body: BODY.replace('Security audit: no findings.', '') }), {}, /step fails/);
   });
   test('a review comment can stand in for the body reviewer line, with its model', () => {
@@ -115,6 +120,41 @@ describe('planPr', () => {
     assert.equal(plan(pr({ files: [{ path: 'lib/auth.ts' }] })).action, 'owner');
     assert.equal(plan(pr(), { publicBase: null }).action, 'owner');
   });
+});
+
+test('fallback claims pause the steward and require owner approval even after handoff', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fallback-sweep-'));
+  try {
+    const registryFile = join(dir, 'projects.json');
+    writeFileSync(registryFile, JSON.stringify({ projects: [
+      { id: 'shop', name: 'Shop', checkouts: [], repos: ['acme/app'], public: { branches: ['main'] } },
+    ] }));
+    mkdirSync(join(dir, 'wiki/topics'), { recursive: true });
+    const queue = join(dir, 'wiki/topics/owner-requests.md');
+    const row = (state, age = 0) => '- ' + new Date(Date.now() - age).toISOString() + ' codex | shop:pr-7 | codex/fallback-app-7 | ' + state;
+    const fetch = () => [pr(), pr({ number: 8 })];
+    for (const [log, action] of [
+      [row('working'), 'wait'],
+      [row('working') + '\n' + row('released'), 'owner'],
+      [row('working', 13 * 3600000), 'owner'],
+    ]) {
+      writeFileSync(queue, log);
+      assert.deepEqual(sweep({ registryFile, fetch }).map(r => r.action), [action, 'merge']);
+      const calls = [];
+      const output = [];
+      assert.equal(runPrCheck(['acme/app#7', '--registry', registryFile], {
+        fetchPr: () => pr(), out: line => output.push(line),
+      }), 0);
+      assert.match(output.join('\n'), /auto-merge: n\/a - fallback PR requires owner approval/);
+      const code = runAutoMerge(['acme/app#7'], {
+        registryFile, fetchPr: () => pr(), gh: args => calls.push(args), out: () => {},
+      });
+      assert.equal(code, 1);
+      assert.deepEqual(calls, []);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 describe('sweep', () => {

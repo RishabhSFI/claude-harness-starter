@@ -15,7 +15,8 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { evaluatePr, ghFetchPr, policyFor, repoFromRemote, checkState, publicBaseOf } from './cos-tools.mjs';
-import { MAX_TRIES, reviewClean, reviewMarker, reviewOfHead, riskOf, stewardMarker, stewardTries } from './pr-policy.mjs';
+import { reservations } from './coord.mjs';
+import { MAX_TRIES, reviewClean, reviewMarker, reviewOfHead, stewardMarker, stewardTries, strongReviewWhy } from './pr-policy.mjs';
 
 const SELF_DIR = dirname(fileURLToPath(import.meta.url));
 const expandHome = (p) => (p === '~' ? homedir() : p.startsWith('~/') ? join(homedir(), p.slice(2)) : p);
@@ -64,8 +65,8 @@ export function planPr(pr, opts) {
   }
   if (pending) return { action: 'wait', why: 'checks still running' };
   if (!review) {
-    const risk = riskOf(pr, files);
-    return { action: 'review', why: risk ? `no review of the latest commit; Opus (${risk})` : 'no review of the latest commit; Sonnet is enough', model: risk ? 'opus' : 'sonnet' };
+    const strong = strongReviewWhy(pr, files);
+    return { action: 'review', why: strong ? `no review of the latest commit; Opus (${strong})` : 'no review of the latest commit; Sonnet is enough', model: strong ? 'opus' : 'sonnet' };
   }
   if (ev.eligible) return { action: 'merge', why: `routine into private ${pr.baseRefName}, clean review of ${pr.headRefOid.slice(0, 7)}` };
   const fails = ev.lines.filter((l) => l.status === 'FAIL').map((l) => `${l.name}: ${l.note}`);
@@ -93,10 +94,14 @@ export function sweep({ registryFile, project = null, fetch = ghFetchAll, origin
         rows.push({ repo, number: 0, title: '', url: '', base: '', action: 'flag', why: `could not list PRs: ${e.message}` });
         continue;
       }
+      const reservation = reservations(registryFile);
       for (const pr of prs) {
         let plan;
         try {
-          plan = planPr(pr, { publicBase: publicBaseOf(repo, pr.baseRefName, registryFile), ...policyFor(repo, registryFile) });
+          const { active, reserved } = reservation(repo, pr.number);
+          if (active) plan = { action: 'wait', why: 'Codex holds the fallback claim' };
+          else plan = planPr(pr, { publicBase: publicBaseOf(repo, pr.baseRefName, registryFile), ...policyFor(repo, registryFile) });
+          if (reserved && plan.action === 'merge') plan = { action: 'owner', why: 'fallback PR requires owner approval' };
         } catch (e) {
           plan = { action: 'owner', why: `could not plan (${e.message}); the owner decides` };
         }
@@ -132,6 +137,10 @@ export function runAutoMerge(args, { fetchPr = ghFetchPr, gh = (a) => spawnSync(
     const ev = evaluatePr(pr, { publicBase: publicBaseOf(repo, pr?.baseRefName, registryFile), ...policyFor(repo, registryFile) });
     if (!ev.eligible) {
       out(`pr-automerge ${repo}#${n}: NOT merged. ${ev.lines.find((l) => l.name === 'auto-merge')?.note ?? ''}`.replace(/[\u0000-\u001f]+/g, ' '));
+      return 1;
+    }
+    if (reservations(registryFile)(repo, Number(n)).reserved) {
+      out('Fallback PR requires owner approval. Automatic merge disabled.');
       return 1;
     }
     if (args.includes('--dry-run')) {

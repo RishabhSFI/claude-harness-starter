@@ -8,7 +8,7 @@ import { DEFAULT_DESKTOP_DIR, DEFAULT_PROJECTS_DIR, findPaused, markResumed } fr
 import { USER_FILES } from './starter-update.mjs';
 import { uptimeWarningOn } from './uptime.mjs';
 import { scopeStatus } from './scope-check.mjs';
-import { coordReport, renderCoord } from './coord.mjs';
+import { coordReport, renderCoord, sharedQueue } from './coord.mjs';
 import { runTool } from './cos-tools.mjs';
 import { runAutoMerge, runMarker, runSweep } from './pr-sweep.mjs';
 import { defaultStateDir, sizeWarning } from './size-guard.mjs';
@@ -1231,7 +1231,7 @@ function main() {
       const projects = loadRegistry(registryFile);
       const remote = spawnSync('git', ['-C', SELF_DIR, 'remote', 'get-url', 'origin'], { encoding: 'utf8', timeout: 3000 }).stdout?.trim();
       const owner = githubRepoOf(remote ?? '')?.split('/')[0];
-      const report = coordReport(projects, { requestsFile: join(SELF_DIR, 'wiki', 'topics', 'owner-requests.md'), gh: findGh() ?? 'gh', owner });
+      const report = coordReport(projects, { requestsFile: sharedQueue(SELF_DIR), gh: findGh() ?? 'gh', owner });
       console.log(flags.json ? JSON.stringify(report, null, 2) : renderCoord(report));
     } catch (e) {
       if (flags.hook) console.log(`Shared-work check failed (${e.message}). Run \`node cos.mjs coord\` by hand and tell the owner.`);

@@ -227,6 +227,7 @@ describe('install.sh', () => {
     assert.equal(r.status, 0, r.stderr);
     assert.equal(readlinkSync(join(home, '.claude/skills/cos')), join(MAIN, 'skills/cos'));
     assert.equal(readlinkSync(join(home, '.claude/skills/until-ready')), join(MAIN, 'skills/until-ready'));
+    assert.equal(readlinkSync(join(home, '.claude/skills/red-team')), join(MAIN, 'skills/red-team'));
     const stop = JSON.parse(readFileSync(join(home, '.claude/settings.json'), 'utf8')).hooks.Stop.flatMap((g) => g.hooks);
     assert.deepEqual(stop, [{ type: 'command', command: `node "${MAIN}/gate/qa-gate.mjs"`, timeout: 1800 }]);
     assert.equal(readlinkSync(join(home, '.claude/CLAUDE.md')), join(MAIN, 'global/CLAUDE.md'));

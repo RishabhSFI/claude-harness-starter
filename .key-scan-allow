@@ -1,0 +1,6 @@
+# Files the key scan skips: test samples that only look like keys. One file per line, written exactly as git names it.
+# A folder is not read: list each file. The scan reads this list from git, never from the folder, and names every file it skipped.
+# A PR that changes this file is risky (row 6), so the senior reviewer sees every new entry.
+test/mc-activity.test.mjs
+test/mc-moves.test.mjs
+test/mc-work.test.mjs

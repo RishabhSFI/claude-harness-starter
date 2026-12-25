@@ -19,7 +19,7 @@ test('import and destructuring lists are spaced', () => {
 const HOBBLES = [/\b(?:CRITICAL|IMPORTANT:)/, /\b(?:double[- ]check your work|be extra careful|think step by step|always delegate|must delegate)\b|<brainstorm>/i];
 
 test('agent text has no boosters, rituals or forced delegation', () => {
-  const files = execFileSync('git', ['ls-files', 'global', 'skills/cos', 'skills/until-ready', 'skills/scope-review', 'skills/wiki', 'agents', 'scheduled', ':!:**/vendor/**'], { cwd: ROOT, encoding: 'utf8' }).split('\n').filter((f) => f.endsWith('.md'));
+  const files = execFileSync('git', ['ls-files', 'global', 'skills/cos', 'skills/until-ready', 'skills/scope-review', 'skills/senior-review', 'skills/wiki', 'agents', 'scheduled', ':!:**/vendor/**'], { cwd: ROOT, encoding: 'utf8' }).split('\n').filter((f) => f.endsWith('.md'));
   const bad = files.flatMap((f) =>
     readFileSync(ROOT + f, 'utf8').split('\n').flatMap((line, i) => (HOBBLES.some((re) => re.test(line)) ? [`${f}:${i + 1}: say the goal and why instead: ${line.trim()}`] : [])));
   assert.deepEqual(bad, []);

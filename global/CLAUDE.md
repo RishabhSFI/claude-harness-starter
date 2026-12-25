@@ -54,9 +54,11 @@
     re-reads its whole chat. While helpers run, wait in the foreground
     (blocking Agent calls, Monitor until-loops); never end a turn with a
     status-only message. The hub answers a status-only note with nothing.
-  - Size reviews: a Sonnet reviewer for small, low-risk diffs (under about
-    150 lines, no auth, money, data deletion or merge logic); an Opus
-    reviewer for large or risky ones.
+  - Size reviews: a Sonnet reviewer for small diffs (under about 150
+    lines); an Opus reviewer for large or risky ones.
+  - Risky work (the six rows in `RULES.md`) also gets a senior review by
+    the other model family: `skills/senior-review/SKILL.md`. The PR body
+    says "Built by:" and "Risk:".
 - **Security audit before a PR.** Before opening a PR, run
   `node ~/Projects/claude-harness/gate/security-audit.mjs` in the work folder.
   Skip it when the project's gate already has the step.

@@ -29,6 +29,12 @@ describe('tierOf', () => {
     assert.equal(tierOf({}, []).tier, 'needs you', 'no file list fails closed');
     assert.equal(tierOf({ additions: 5 }, Array.from({ length: 100 }, (_, i) => `docs/p${i}.md`)).tier, 'needs you', 'a list at the gh cap may be cut');
   });
+  test('size no longer makes a path risky, and tests, plain docs and pictures never do', () => {
+    assert.equal(tierOf({ additions: 278 }, ['tests/a.spec.ts']).why, '278 changed lines (routine is under 150)');
+    assert.equal(tierOf({ additions: 40 }, ['tests/auth.spec.ts']).tier, 'needs you', 'a test of an auth path is still an auth path');
+    assert.equal(tierOf({ additions: 40 }, ['src/a.ts', 'public/login-hero.png']).tier, 'routine', 'a picture named login is not an access change');
+    assert.equal(tierOf({ additions: 5 }, ['test/walls.test.mjs']).why, 'agent instruction or gate file: test/walls.test.mjs');
+  });
   test('a project may be stricter, never looser', () => {
     assert.equal(tierOf({ additions: 60 }, ['a.ts'], resolveApproval({ routineMaxLines: 50 })).tier, 'needs you');
     assert.equal(tierOf({}, ['payroll/x.ts'], resolveApproval({ riskyPaths: ['^payroll/'] })).tier, 'needs you');
@@ -84,10 +90,15 @@ describe('redteamPaths', () => {
       assert.ok(REDTEAM_PATH.test(f), f);
     }
   });
+  test('matches camelCase secret, token and red-team path names', () => {
+    for (const f of ['lib/apiKey.ts', 'lib/secretKey.ts', 'lib/accessToken.ts', 'lib/authToken.ts', 'lib/clientSecret.ts', 'lib/tenantId.ts', 'lib/tenantID.ts', 'lib/apiKeyID.ts', 'lib/accessTokenID.ts', 'lib/aiAPI.ts', 'lib/userRole.ts', 'lib/uploadFile.ts', 'lib/aiChat.ts', 'lib/useAIChat.ts', 'lib/APIKey.ts', 'lib/API_KEY.ts']) {
+      assert.ok(REDTEAM_PATH.test(f), f);
+    }
+  });
   test('does not match unrelated words', () => {
-    for (const f of ['lib/details.ts', 'lib/maintain.ts', 'src/main.ts', 'lib/rail.ts', 'app/page.tsx', 'src/fileshare.ts']) {
+    for (const f of ['lib/details.ts', 'lib/maintain.ts', 'src/main.ts', 'lib/rail.ts', 'app/page.tsx', 'src/fileshare.ts', 'lib/keyboard.ts', 'lib/monkey.ts', 'lib/DETAILS.ts', 'lib/aIDevice.ts', 'lib/onKeyDown.ts', 'lib/sortKey.ts']) {
       assert.ok(!REDTEAM_PATH.test(f), f);
     }
-    assert.deepEqual(redteamPaths(['lib/details.ts', 'lib/token.ts']), ['lib/token.ts']);
+    assert.deepEqual(redteamPaths(['lib/details.ts', 'lib/token.ts', 'lib/accessToken.ts']), ['lib/token.ts', 'lib/accessToken.ts']);
   });
 });

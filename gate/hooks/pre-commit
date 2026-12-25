@@ -1,0 +1,15 @@
+#!/bin/sh
+# Key scan before every commit: a secret, or a file that is a secret by name, stops here.
+# The owner switches the three hooks on, one of two ways:
+#   one repo:    link pre-commit, pre-merge-commit and pre-push from this folder into <repo>/.git/hooks/
+#                (a repo that already has one of them: rename that one to <name>.local first)
+#   every repo:  git config --global core.hooksPath ~/Projects/claude-harness/gate/hooks
+#                (this replaces every repo's own .git/hooks, so check for Git LFS and other hooks first;
+#                 a repo that sets its own core.hooksPath, as husky does, skips these files)
+# A repo's own hook of the same name still runs: key-scan-hook.sh hands over to it at the end.
+HARNESS="${HARNESS_DIR:-$HOME/Projects/claude-harness}"
+if [ ! -f "$HARNESS/gate/hooks/key-scan-hook.sh" ]; then
+  echo "key-scan: could not run: $HARNESS/gate/hooks/key-scan-hook.sh is missing, so nothing was scanned. Stopped." >&2
+  exit 1
+fi
+exec sh "$HARNESS/gate/hooks/key-scan-hook.sh" pre-commit "$@"

@@ -39,6 +39,11 @@ When you start (or after a compaction), read, in order:
 (`ls H/reports/cos-handoff-* | tail -1`), the latest brief
 `H/reports/cos-<date>.md`, then the wiki pages those name.
 
+When Claude usage runs low, record unfinished work and release the claim
+before handing it to Codex. See “Codex fallback” in reference.md.
+On return, check for a live fallback claim before resuming a paused task.
+Leave that task with Codex until release.
+
 Sidebar upkeep: reference.md, "Keeping the sidebar clean".
 
 ## Reading files and chat history
@@ -65,7 +70,7 @@ with how long each has waited.
 
 ## On every /cos (and the first message of a hub session)
 
-The session-start hook runs `node H/cos.mjs coord`: recent claude and agy claims, open loops, claude/, agy/ and task/ worktrees, and open PRs. Antigravity also runs `/cos` on these files. Before you start any item, check that list. If the hook did not run, run the command by hand and tell the owner. Claim each item in `owner-requests.md` as `- <date> <time> claude | ...`, and re-read the file right before you write. Use `claude/` branches. Antigravity workers make `task/` branches through `gate/worktree.sh`; the owner keeps that name.
+The session-start hook runs `node H/cos.mjs coord`: live claims, open loops, worktrees and open PRs. Antigravity and Codex share these files. Before you start any item, check that list. If the hook did not run, run the command by hand and tell the owner. Read H/AGENTS.md when present for shared rules. Run `node H/claim.mjs cos repo:item claude/branch` before starting and renew before 12 hours. Antigravity uses agy and its task/ branch through gate/worktree.sh. A live claim blocks both the item and branch. Follow the owner-only merge rule wherever the owner requires it.
 
 1. Run `node H/cos.mjs status`. Its lines are explained in reference.md,
    "Status details", which also covers a misfiled session (title about one
@@ -155,7 +160,9 @@ review of the deliverable itself (Opus for plans, hiring, money and people)
 beside the code review, repeated until it passes. Then run
 `node <H>/scope-check.mjs --pr <origin owner/repo>#<n>` (or `--file
 <report>` when there is no PR) and fix what it names. The PR body names the
-independent reviewer and model, and has a "Security audit" line and this
+independent reviewer and model, and has a "Security audit" line, a
+"Built by: <agent>, <model>" line, a "Risk: no" or "Risk: yes (row N)" line
+(the six rows in `RULES.md`; set it before you build) and this
 checklist, every box ticked with real text (`pr-check` checks it):
 
     ## pstack checklist
@@ -228,7 +235,8 @@ A worker's note is its claim, not proof. Before telling the owner anything
 is done (code, doc, artifact, plan, email):
 
 1. Run `node H/cos.mjs pr-check <owner/repo#N>` (it also checks the pstack
-   checklist: five ticked items). With no PR, save the
+   checklist: five ticked items). A `senior-review` FAIL means the other
+   model family reviews it first (reference.md, "Senior review"). With no PR, save the
    report to a scratchpad file and run `node H/scope-check.mjs --file <it>`.
    For a code PR, a subagent gets the PR, its section and the owner's words
    and returns pass/fail and what the diff holds beyond the section. Don't

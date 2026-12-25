@@ -62,8 +62,8 @@ before(() => {
 after(() => rmSync(tmp, { recursive: true, force: true }));
 
 /** Runs the hook like Claude Code does. Returns the deny reason, or null when it lets the command through. */
-function hook(command, { cwd = repo, pr, stdin } = {}) {
-  const env = { ...process.env, GH_BIN: fakeGh, VERCEL_BIN: fakeVercel, HOME: tmp };
+function hook(command, { cwd = repo, pr, stdin, env: extra } = {}) {
+  const env = { ...process.env, GH_BIN: fakeGh, VERCEL_BIN: fakeVercel, HOME: tmp, ...extra };
   if (pr) {
     const file = join(tmp, `pr-${Math.random().toString(36).slice(2)}.json`);
     writeFileSync(file, JSON.stringify(pr));
@@ -228,8 +228,8 @@ describe('gh pr and gh repo', () => {
 describe('gh pr merge', () => {
   const run = (conclusion, status = 'COMPLETED') => ({ __typename: 'CheckRun', name: 'test', status, conclusion });
   const body = (questions = 'none', review = 'Independent review: pstack thermo-nuclear review subagent, Sonnet') =>
-    ['## Asked vs delivered', '> "fix the widget"', 'Delivered:', '- the widget', 'Not asked, suggested: none', `Open questions for the owner: ${questions}`, 'Scope review: pass (scope-review subagent, Sonnet)', '', review, '', '## Security audit', 'no findings', '', '## pstack checklist', '- [x] poteto-mode loaded', '- [x] Design: one small module', '- [x] deslop: removed two stray logs', '- [x] no-comments: deleted one comment', `- [x] ${review}`].join('\n');
-  const green = { state: 'OPEN', body: body(), files: [], statusCheckRollup: [run('SUCCESS'), run('SKIPPED')] };
+    ['Built by: Claude Code, Sonnet', 'Risk: no', '', '## Asked vs delivered', '> "fix the widget"', 'Delivered:', '- the widget', 'Not asked, suggested: none', `Open questions for the owner: ${questions}`, 'Scope review: pass (scope-review subagent, Sonnet)', '', review, '', '## Security audit', 'no findings', '', '## pstack checklist', '- [x] poteto-mode loaded', '- [x] Design: one small module', '- [x] deslop: removed two stray logs', '- [x] no-comments: deleted one comment', `- [x] ${review}`].join('\n');
+  const green = { state: 'OPEN', body: body(), files: [{ path: 'lib/format.mjs' }], statusCheckRollup: [run('SUCCESS'), run('SKIPPED')] };
 
   test('every check completed with a success: allowed', () => {
     allows(`gh pr merge 7 -R ${MINE} --squash`, { pr: green });
@@ -248,11 +248,57 @@ describe('gh pr merge', () => {
   test('green checks but no named reviewer is blocked', () => {
     blocks(`gh pr merge 7 -R ${MINE}`, { pr: { ...green, body: body('none', 'Review: none ran') } }, /reviewer: FAIL/);
   });
-  test('a risky diff reviewed by Sonnet only is blocked, naming the Opus fix (a past auth change had a Sonnet reviewer only)', () => {
-    const risky = { ...green, additions: 27, deletions: 1, files: [{ path: 'lib/auth-actions.ts' }] };
-    blocks(`gh pr merge 7 -R ${MINE}`, { pr: risky }, /review-model: FAIL - risky \(risky paths: lib\/auth-actions\.ts\).*Opus/);
-    blocks(`gh pr merge 7 -R ${MINE}`, { pr: { ...risky, additions: 327, files: [{ path: 'app/status/page.tsx' }] } }, /review-model: FAIL - risky \(328 changed lines\)/);
-    allows(`gh pr merge 7 -R ${MINE}`, { pr: { ...risky, body: body('none', 'Independent review: pstack thermo-nuclear review subagent, Opus') } });
+  test('a large diff reviewed by Sonnet only is blocked, naming the Opus fix (a past 328-line page had a Sonnet reviewer only)', () => {
+    const large = { ...green, additions: 327, deletions: 1, files: [{ path: 'app/status/page.tsx' }] };
+    blocks(`gh pr merge 7 -R ${MINE}`, { pr: large }, /review-model: FAIL - large or risky \(328 changed lines\).*Opus/);
+    allows(`gh pr merge 7 -R ${MINE}`, { pr: { ...large, body: body('none', 'Independent review: pstack thermo-nuclear review subagent, Opus') } });
+  });
+  describe('a risky diff', () => {
+    const head = 'c'.repeat(40);
+    const riskyBody = body().replace('Risk: no', 'Risk: yes (row 2)');
+    const risky = { ...green, headRefOid: head, additions: 27, deletions: 1, files: [{ path: 'lib/auth-actions.ts' }], body: riskyBody };
+    const senior = (who, verdict = 'pass', login = 'acme') => ({ author: { login }, body: `Senior review: ${verdict} (${who}, commit ${head})\n\nNot checked: none.` });
+    const merge = `gh pr merge 7 -R ${MINE} --squash`;
+
+    test('is blocked until the other model family posts a senior pass on the head commit (a past auth change had a Sonnet reviewer only)', () => {
+      blocks(merge, { pr: risky }, /senior-review: FAIL - risky \(row 2 access: lib\/auth-actions\.ts.*Antigravity on Gemini Pro/);
+      blocks(merge, { pr: { ...risky, body: body('none', 'Independent review: pstack thermo-nuclear review subagent, Opus').replace('Risk: no', 'Risk: yes (row 2)') } }, /senior-review: FAIL/);
+      blocks(merge, { pr: { ...risky, comments: [senior('fresh session, Opus')] } }, /claude built it: it has to come from Antigravity on Gemini Pro/);
+      blocks(merge, { pr: { ...risky, comments: [senior('Antigravity, Gemini 3 Pro', 'fail')] } }, /the senior review of ccccccc failed/);
+      blocks(merge, { pr: { ...risky, comments: [senior('Antigravity, Gemini 3 Pro', 'pass', 'mallory')] } }, /no "Senior review:" comment yet/);
+      allows(merge, { pr: { ...risky, comments: [senior('Antigravity, Gemini 3 Pro')] } });
+    });
+    test('a "Risk: no" in the body does not lower what the paths show, and a body with no "Risk:" line is blocked', () => {
+      blocks(merge, { pr: { ...risky, body: body() } }, /senior-review: FAIL - risky \(row 2 access/);
+      blocks(merge, { pr: { ...green, body: body().replace('Risk: no', '') } }, /risk: FAIL - no "Risk:" line/);
+    });
+    test("the owner's call when the other family is out: the flag on this one command, the body line, the request log line and a fresh strong review", () => {
+      const over = riskyBody.replace('Risk: yes (row 2)', 'Risk: yes (row 2)\nOwner override: "ship now with a fresh Opus review" (2026-12-16). Gemini review owed.');
+      const pr = { ...risky, body: over, comments: [senior('fresh session, Opus')] };
+      const requests = join(tmp, 'owner-requests.md');
+      const env = { COS_REQUESTS_FILE: requests };
+      writeFileSync(requests, '# Owner requests\n');
+      blocks(`HARNESS_OWNER_REVIEW=1 ${merge}`, { pr, env }, /request log has no "owed" line for this PR/);
+      writeFileSync(requests, `# Owner requests\n- 2026-12-16 09:30 owed | Gemini review of ${MINE}#7 at ccccccc | owner: "ship now with a fresh Opus review" | got: Opus review\n`);
+      blocks(merge, { pr, env }, /counts only on the one merge command that carries HARNESS_OWNER_REVIEW=1/);
+      allows(`HARNESS_OWNER_REVIEW=1 ${merge}`, { pr, env });
+      blocks(`HARNESS_OWNER_REVIEW=1 ${merge}`, { pr: { ...pr, body: riskyBody }, env }, /also needs an "Owner override:" line/);
+      blocks(`HARNESS_OWNER_REVIEW=1 ${merge}`, { pr: { ...pr, comments: [] }, env }, /still needs a fresh strong review/);
+      blocks(`HARNESS_OWNER_REVIEW=1 ${merge}`, { pr: { ...pr, statusCheckRollup: [run('FAILURE')] }, env }, /failing: test/);
+      blocks(`HARNESS_OWNER_REVIEW=yes ${merge}`, { pr, env }, /counts only on the one merge command that carries HARNESS_OWNER_REVIEW=1/);
+      // The flag is for the one command it is typed on: it does not reach into a nested command line, where it would cover several merges.
+      blocks(`HARNESS_OWNER_REVIEW=1 bash -c '${merge}; gh pr merge 8 -R ${MINE} --squash'`, { pr, env }, /counts only on the one merge command that carries HARNESS_OWNER_REVIEW=1/);
+      allows(`bash -c 'HARNESS_OWNER_REVIEW=1 ${merge}'`, { pr, env });
+      blocks(merge, { pr: { ...pr, files: [] }, env }, /risk: FAIL - the risk cannot be checked: no changed files are listed|senior-review: FAIL/);
+    });
+    test('the flag is passed to pr-check only when it is on the merge command, and never with the steward\'s auto-merge', () => {
+      const seen = [];
+      const deps = { originUrl: () => `https://github.com/${MINE}.git`, config: () => null, branch: () => 'main', prCheck: (ref, opts) => (seen.push(opts), { code: 0, out: `pr-check ${ref}: PASS (x)` }) };
+      decide(merge, '/x', deps);
+      decide(`HARNESS_OWNER_REVIEW=1 ${merge}`, '/x', deps);
+      decide(`HARNESS_AUTOMERGE=1 HARNESS_OWNER_REVIEW=1 ${merge} --delete-branch --match-head-commit ${head}`, '/x', deps);
+      assert.deepEqual(seen.map((o) => !!o?.ownerReview), [false, true, false]);
+    });
   });
   test('open owner questions block a merge into an undeclared (so public) base (two past public merges)', () => {
     blocks(`gh pr merge 7 -R ${MINE}`, { pr: { ...green, baseRefName: 'main', body: body('Who wins when both set the same switch?') } }, /owner-questions: FAIL - 1 open owner question/);

@@ -233,24 +233,21 @@ function evidence() {
 }
 if (process.env.GATE_PSTACK !== "off") steps.push(["pstack evidence", evidence]);
 
-// The whole run holds one machine-wide slot (gate/queue.mjs). The hook gets
-// 1800s, so wait at most 8 min; past that, ask Claude to end its turn again
-// (no attempt used) instead of running beside everyone else. After 3 such
-// retries in a row, run without a slot: a stuck queue must not loop forever.
 let failed = null;
 let summary = "";
+state.queuedAt ||= Date.now();
 try {
   await withSlot(async () => {
+    delete state.queuedAt;
+    writeFileSync(stateFile, JSON.stringify(state, null, 2));
     for (const [name, run] of steps) {
       const r = await run();
       if (!r.ok) { failed = { name, out: r.out }; break; }
       summary = tail(r.out, 8);
     }
-  }, { name: `gate ${dir}`, dir, timeoutMs: 8 * 60_000, onTimeout: (state.queueRetries || 0) >= 3 ? "run" : "fail" });
-  state.queueRetries = 0;
+  }, { name: `gate ${dir}`, dir, timeoutMs: 8 * 60_000, since: state.queuedAt });
 } catch (e) {
   if (!(e instanceof QueueTimeout)) throw e;
-  state.queueRetries = (state.queueRetries || 0) + 1;
   block(`Gate: queue busy, retry. Other sessions held every test slot for 8 minutes (\`node ~/Projects/claude-harness/gate/queue.mjs status\` shows who). Nothing was run and no try was used. End your turn again and the gate retries.`);
 }
 

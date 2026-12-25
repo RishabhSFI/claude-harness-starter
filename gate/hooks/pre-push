@@ -1,0 +1,9 @@
+#!/bin/sh
+# Key scan before every push: it reads each commit being pushed, so it also sees a cherry-pick, a rebase, a revert and a fast-forward merge, which no commit hook sees: a secret, or a file that is a secret by name, stops here.
+# Switched on the same way as pre-commit: see that file.
+HARNESS="${HARNESS_DIR:-$HOME/Projects/claude-harness}"
+if [ ! -f "$HARNESS/gate/hooks/key-scan-hook.sh" ]; then
+  echo "key-scan: could not run: $HARNESS/gate/hooks/key-scan-hook.sh is missing, so nothing was scanned. Stopped." >&2
+  exit 1
+fi
+exec sh "$HARNESS/gate/hooks/key-scan-hook.sh" pre-push "$@"

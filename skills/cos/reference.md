@@ -141,6 +141,53 @@ is stopped by walls only until pr-check passes, so the steward prompt
 forbids it.
 Every other merge is the hub's, after the owner's yes.
 
+## Senior review
+
+Risky work (the six rows in `RULES.md`) gets two checks from the other model
+family, by `H/skills/senior-review/SKILL.md`: check 1 on the card before
+the build, check 2 on the PR. Claude builds go to Gemini Pro or Codex on GPT-6 or gpt-6.3-astra.
+Gemini builds go to Opus or Codex. Codex builds go to Opus or Gemini Pro.
+Try every eligible family before asking for an exception. `pr-check`
+prints `risk`, `built-by` and `senior-review`; the verdict it reads is the
+first line of a PR comment, "Senior review: pass (<reviewer>, <model>,
+commit <full 40-character sha>)". A fail never ends in a hand-over: the
+builder fixes, and the newest commit gets a new review until it passes
+(`H/skills/senior-review/SKILL.md`, "After a fail", has the steps). Never
+ask the owner to merge a PR to get past a check: after pr-check passes and
+the owner's yes, the hub merges. A risky PR never auto-merges. pr-check fails the
+`senior-review` line on a "Senior review" comment it cannot read, takes a
+fail on the newest commit over any pass on that commit, and fails the `risk`
+line when GitHub's list of changed files is missing or cut.
+
+**When the other family is out of usage.** The default is that a risky PR
+waits. If it should not wait, ask the owner one question in this form and
+nothing else: "Gemini is out. <owner/repo#N> is risky (row N, <what>).
+Wait, or ship now with a fresh Opus review?" Only the owner's typed answer
+counts; a scheduled run waits. The same holds in reverse when Claude is
+out. On "ship now", in this order:
+
+1. A fresh session of the builder's own family runs check 2 in full and
+   posts its verdict.
+2. Add one line to the PR body: `Owner override: "<the owner's exact
+   words>" (<YYYY-MM-DD>). <Gemini | Opus> review owed.`
+3. Add one line under the claims in `H/wiki/topics/owner-requests.md`:
+   `- <YYYY-MM-DD> <HH:MM> owed | <Gemini | Opus> review of <owner/repo#N>
+   at <commit> | owner: "<exact words>" | got: <the review it had instead>`
+4. Merge with the flag on that one command:
+   `HARNESS_OWNER_REVIEW=1 gh pr merge <N> -R <owner/repo> --squash`.
+   Without the body line, the log line and a strong review of the head
+   commit, pr-check still fails it. The flag counts only on the merge
+   command itself, not on a line that wraps it (`bash -c '...'`).
+
+The call covers one case: the other family has no usage left. It does not
+cover a fail on the newest commit, a verdict line pr-check cannot read, or
+two fails.
+
+`cos.mjs coord` lists every `owed` line at each session start, whatever its
+age. When the other family is back it reviews the merged commit; then change
+`owed` to `reviewed` on that line and add where the review is. Its findings
+become a new item for the owner.
+
 ## Keeping the sidebar clean
 
 - File every worker you start into the sidebar group "Chief of Staff":
@@ -159,3 +206,85 @@ shows `gate no` for a project with code, send a worker: "draft
 script), prove each step passes, commit it on a task branch, open a PR".
 Every gate you draft or review ends with `{"name": "security audit", "run":
 "node <H>/gate/security-audit.mjs"}`.
+
+## Shared queue ownership
+
+Claims are cooperative. Any local session can sign as any lane. Check the shared queue before editing or pushing.
+
+## Codex fallback
+
+Start when the owner requests cover or COS hands off a PR because Claude
+usage is low. This is a session workflow. It starts no background service.
+COS records the latest head, tests, remaining work and links to the wiki.
+Release the item before the next lane claims it. Antigravity keeps its own
+tasks. Never wake a worker on a PR held by another lane.
+
+Run from the main harness checkout. Replace the example with the registered
+repository and PR. Use the lowercase repository name for the branch suffix.
+
+    node cos.mjs coord
+    node claim.mjs codex store:pr-7 codex/fallback-store-7
+    node gate/codex-fallback.mjs check acme/store#7
+    node gate/codex-fallback.mjs watch acme/store#7
+
+Read all three handoffs, relevant wiki pages and the PR diff. Check the source
+branch for existing claims before taking the item. This reservation covers
+coordination only. It gives no permission to push to another lane's branch.
+Renew before 12 hours. The steward waits on a live reservation. It never
+auto-merges that PR, even after release or expiry. Keep the queue history.
+
+### Until ready
+
+1. Run pr-check and the project gate. Follow the until-ready skill.
+   Watch polls pending CI every 30 seconds. It exits on readiness or a blocker.
+2. On failure, fix only authorized issues in your own worktree. Send findings
+   to the builder for another lane's branch. Leave sensitive fixes with COS.
+   Rerun the failed tests, full gate and CI. Read the new head and repeat.
+3. Use a fresh reviewer from another family. Codex may review Claude or Gemini
+   builds. Use Gemini or Claude for Codex builds. Apply the senior-review rules.
+   Record the code and scope verdict with cos.mjs pr-marker review for the
+   full head and target branch. Only the actual reviewer posts the signed marker.
+   Keep all builder credits if Codex helped fix the PR.
+4. Check the reports themselves. Require a completed security audit. For a
+   red-team flag, require a separate red-team result. If unavailable, stop.
+   Record no pass for skipped or pending work. See the evidence format below.
+5. Run watch again. Return to step 2 after each change. If blocked on another
+   lane, record the exact gate and next action. Hand off and release the claim.
+   A returning coordinator must claim again and repeat the checks.
+
+### Evidence and owner approval
+
+The normal PR checklist still applies. The fallback also reads a trusted
+repository owner's PR comment. The first two lines must match this format.
+Replace both placeholders with full commit IDs. Link a separate report comment
+by the trusted account on this PR. Keep sensitive details out of the report.
+
+    Security audit: pass (commit <head>, base <base>)
+    Report: https://github.com/acme/store/pull/7#issuecomment-42
+
+The linked report must start with the following two lines. Replace the summary
+with the actual result. Keep the full head and base IDs in both comments.
+
+    Security audit report: pass (commit <head>, base <base>)
+    Summary: <actual result>
+
+For a flagged path, use separate comments starting with Red team in place
+of Security audit in both lines naming the check. A failed result on the same diff blocks approval.
+These are attestations. The coordinator must read and verify their content.
+A report link alone cannot establish that a review happened.
+
+Only the coordinator may request approval. Use a normal direct-merge branch.
+Leave repositories with mandatory merge queues or external release steps
+to the owner. Never select a stacked PR's dependency as a release target.
+
+    node gate/codex-fallback.mjs merge acme/store#7
+
+The owner clicks Merge in the Mac dialog for this PR, target and head.
+Cancel, timeout or an unavailable dialog stops the request. Never operate
+the dialog for the owner. No chat history, PR text or CLI flag grants approval.
+The command rechecks before requesting a squash merge pinned to the head.
+Verify the merged state on GitHub. A submission alone does not confirm a merge.
+Record the outcome and next step in the queue, handoff and relevant wiki page.
+Release the reservation when done.
+
+    node claim.mjs codex store:pr-7 codex/fallback-store-7 released

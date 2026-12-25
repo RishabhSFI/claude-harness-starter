@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = realpathSync(join(fileURLToPath(import.meta.url), '..', '..'));
 const GATE = join(ROOT, 'gate', 'qa-gate.mjs');
+
+process.env.HARNESS_QUEUE_DIR = mkdtempSync(join(tmpdir(), 'qagate-queue-'));
 
 let repo;
 let n = 0;
@@ -31,6 +33,31 @@ const stop = (sid) => {
   return JSON.parse(r.stdout).reason;
 };
 const GIVE_UP = /Stop and report/;
+
+test('a gate that retries waits at its first place in the queue, then clears that place', async (t) => {
+  const sid = session();
+  output('not ok 1 - login works\n');
+  const stateFile = join(repo, '.claude', 'loop', `${sid}.json`);
+  writeFileSync(stateFile, JSON.stringify({ goal: 'g', dir: repo, attempts: 0, queuedAt: 1234 }));
+  const queue = join(repo, 'queue');
+  mkdirSync(join(queue, 'slots'), { recursive: true });
+  const slot = join(queue, 'slots', 'slot-0.json');
+  writeFileSync(slot, JSON.stringify({ pid: process.pid, name: 'holder', dir: '/', at: Date.now() }));
+  const env = { ...process.env, HARNESS_QUEUE_DIR: queue, HARNESS_QUEUE_SLOTS: '1' };
+  delete env.HARNESS_QUEUE_HELD;
+  const gate = spawn('node', [GATE], { env, stdio: ['pipe', 'pipe', 'ignore'] });
+  t.after(() => gate.kill());
+  let out = '';
+  gate.stdout.on('data', (d) => { out += d; });
+  gate.stdin.end(JSON.stringify({ session_id: sid, cwd: repo }));
+  const tickets = () => (existsSync(join(queue, 'wait')) ? readdirSync(join(queue, 'wait')) : []);
+  for (let i = 0; i < 200 && !tickets().length; i++) await new Promise((r) => setTimeout(r, 50));
+  assert.match(tickets()[0], /^000000000001234-/);
+  rmSync(slot);
+  await new Promise((r) => gate.on('close', r));
+  assert.match(JSON.parse(out).reason, /login works/);
+  assert.equal('queuedAt' in JSON.parse(readFileSync(stateFile, 'utf8')), false);
+});
 
 describe('gate loop convergence', () => {
   test('the same failure twice in a row ends the loop early', () => {

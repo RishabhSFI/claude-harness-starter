@@ -2,8 +2,12 @@
 // PreToolUse hook on Bash: turns four CLAUDE.md rules into walls.
 //   1. `git push` goes only to `origin` (a named remote, a URL, or the branch's default push remote).
 //   2. `gh pr ...` and `gh repo ...` name the repo (-R/--repo) and it is the owner/repo of the folder's origin.
-//   3. `gh pr merge` runs only when `cos.mjs pr-check` passes: checks green, a named reviewer (Opus for risky
-//      diffs), Asked vs delivered with a scope pass, a Security audit line, and no open owner questions on a public base.
+//   3. `gh pr merge` runs only when `cos.mjs pr-check` passes: checks green, a named reviewer (Opus or Gemini Pro for
+//      large diffs), a senior review by the other model family for a risky diff, Asked vs delivered with a scope pass,
+//      a Security audit line, and no open owner questions on a public base. HARNESS_OWNER_REVIEW=1 on that one merge
+//      command, set by the hub after the owner's typed answer, lets a risky PR merge on a strong review by the
+//      builder's own family when the other family is out; the PR body then needs its "Owner override:" line and the
+//      request log its "owed" line.
 //   4. `vercel` never creates a project (the owner does) and never goes to production without the owner's go-ahead
 //      (HARNESS_OWNER_GO_LIVE=1 on that one command, set by the hub after the owner says yes in chat). For a real-data
 //      project that is not live yet, the flag is accepted only when `cos.mjs ready <project>` passes; live projects are report only.
@@ -433,8 +437,8 @@ export const realDeps = {
     if (!loadRegistry) throw registryLoadError ?? new Error('registry loader missing');
     return loadRegistry(join(HARNESS, 'projects.json'));
   },
-  prCheck: (ref) => {
-    const r = spawnSync(process.execPath, [join(HARNESS, 'cos.mjs'), 'pr-check', ref], { encoding: 'utf8', timeout: 60_000 });
+  prCheck: (ref, { ownerReview = false } = {}) => {
+    const r = spawnSync(process.execPath, [join(HARNESS, 'cos.mjs'), 'pr-check', ref, ...(ownerReview ? ['--owner-review'] : [])], { encoding: 'utf8', timeout: 60_000 });
     return { code: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}`, error: r.error?.message };
   },
   // null when no go-live rule applies, else {project, ok, lines} from `cos.mjs ready`'s own logic, or {error} when the registry can't be read.
@@ -799,7 +803,9 @@ function checkMerge(rest, origin, url, deps, env = {}) {
   }
   if (!number) return '`gh pr merge` with no PR number: name the PR by number so its checks can be read first.';
   const ref = `${origin}#${number}`;
-  const r = deps.prCheck(ref);
+  // HARNESS_OWNER_REVIEW=1 is the owner's call to merge a risky PR without the other family's review (never on the steward's auto-merge).
+  const ownerReview = env.HARNESS_OWNER_REVIEW === '1' && env.HARNESS_AUTOMERGE !== '1';
+  const r = deps.prCheck(ref, { ownerReview });
   const out = (r.out ?? '').split('\n');
   if (env.HARNESS_AUTOMERGE === '1') return checkAutoMerge(rest, ref, r, out);
   if (r.code === 0 && /^pr-check \S+: PASS\b/.test(out[0] ?? '')) return null;
@@ -1343,6 +1349,9 @@ function assignsNameOf(word, command) {
  * @returns {string | null} why it is blocked, or null to let it run
  */
 export function decide(command, cwd, deps = realDeps, depth = 0, inherited = {}) {
+  // The owner's review call is for the one merge command it is typed on. It does not pass into a nested command line
+  // (`HARNESS_OWNER_REVIEW=1 bash -c 'gh pr merge 5; gh pr merge 6'`), where one flag would cover several merges.
+  if (depth > 0 && inherited.HARNESS_OWNER_REVIEW) inherited = { ...inherited, HARNESS_OWNER_REVIEW: '' };
   if (depth === 0) {
     scriptBudget = 60;
     vercelDeadline = Date.now() + 30_000;
