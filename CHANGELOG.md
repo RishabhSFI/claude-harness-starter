@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-31, harness cef6d59
+
+- 430 changes
+
 ## 2026-12-25, harness 6cf08c5
 
 - 719 changes

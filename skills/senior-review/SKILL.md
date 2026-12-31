@@ -42,6 +42,10 @@ this work does not review it.
 - A final ship check before a release goes public.
 - An audit the owner asks for.
 
+The senior review of a PR runs last: after the builder's own review (Opus for
+a Claude build) passes and its fixes are in. One change then normally needs
+one senior review.
+
 Risky is what a change touches, never its size:
 
 | Row | Risky when the change touches |
@@ -50,8 +54,24 @@ Risky is what a change touches, never its size:
 | 2 Access | sign-in, sessions, roles, permissions, row-level rules, middleware that guards a route |
 | 3 Data that cannot be re-made | real data, deletes, migrations, exports, backups, retention |
 | 4 Secrets and settings | keys, env files, deploy and build settings |
-| 5 Public on merge | anything other people can see or use as soon as it merges |
+| 5 Public on merge | anything other people can see or use as soon as it merges. Examples, not the full list: a new public page or form, what a form collects or where it goes, a new outside script or tracking, sign-up, redirects, hosts, private content made public |
 | 6 The checks themselves | walls, pr-check, the risk rules, the review rules, CI, commit hooks, and any change that removes or loosens a check |
+
+Row 5 has one exception: a change to a page that is already public, when it
+only alters looks or wording. Such a PR says
+`Risk: no (looks or wording only)`. It always needs an Opus review and the
+full tests, but no senior review. A new page, or a link that is new or goes
+to another place, is not looks or wording. pr-check holds the label to files
+that carry looks or wording: styles, pictures, video, fonts, copy files,
+plain docs, tests, and markup files named as a page or a plain display part
+(`page.tsx`, `Hero.tsx`). A form, script, tracking, redirect or price word in
+the name takes a file out. Any other file brings the senior review back. A
+name does not show what changed inside a markup file or an SVG: the Opus
+reviewer reads each one, and fails the review if behaviour changed. Rows 1
+to 4 and 6 still apply to every file. When unsure, it is risky.
+
+Layout and wording on an existing signed-in screen are not risky. They need
+no label: write `Risk: no`.
 
 Tests of ordinary code, docs, screenshots, layout, wording and internal
 tools whose data can be re-made are not risky. Any change to a gate file is
@@ -183,7 +203,7 @@ yourself.
 9. **Decide.** Pass needs every one of these:
    - Asked and delivered match. Work nobody asked for is a fail until the
      owner says he wants it. So is an asked part that is missing.
-   - No finding that breaks something or leaks something.
+   - No blocker (see "Review contract").
    - Every risky part has a test you named, and you watched it fail on a
      broken line or explained from its own lines why it would.
    - No risky part is on your "Not checked" list.
@@ -192,6 +212,23 @@ yourself.
    - The leak check ran and found nothing.
    Anything else is a fail. A question for the owner fails the review when
    the work depends on the answer.
+
+## Review contract
+
+Every PR review follows this contract: senior, code and scope reviews.
+
+- A review fails on a blocker, or on any step 9 fail (such as a risky part left unchecked, an owner question the work depends on). A blocker is one of these:
+  - `file:line` and a concrete wrong result for a real input
+    ("`walls.mjs:42`: `git push -f origin main` passes; it must be refused").
+    Both directions count: a check that passes a bad case, and a check that
+    refuses or stops normal work.
+  - A line that starts `Scope:` and names the unasked, missing, invented,
+    guessed or contradictory part.
+  - A line that starts `Missing test:` and names the risky part.
+  - A leak the leak check found, with its `file:line` or place.
+- List at most 5 nits. Drop the rest.
+- "Not blocking" holds only notes on something that breaks nothing and leaks
+  nothing.
 
 ## What you write back
 
@@ -220,8 +257,14 @@ Then:
 Asked: "<the owner's words, one line>"
 Risk: row <N> (as marked | raised from <what it said>)
 
-Findings, most serious first:
-1. <file>:<line>: <what breaks>. Fix: <what the builder should change>.
+Blockers, most serious first:
+1. <file>:<line>: <input> gives <wrong result>. Fix: <what the builder should change>.
+2. Scope: <unasked or missing part>. Fix: <remove it, or build the asked part>.
+3. Missing test: <risky part>. Fix: <the test to add>.
+(or "none")
+
+Not blocking (breaks nothing, leaks nothing, at most 5 nits):
+- <file>:<line>: <note>
 (or "none")
 
 Risky parts:
@@ -252,10 +295,8 @@ pr-check passes and the owner says yes, the hub does the merge itself.
 ## When the other family is out
 
 You do not decide this, and neither does the builder. The hub asks the
-owner one question (`skills/cos/reference.md`, "Senior review"), and only
-the owner's typed answer counts. A scheduled run waits. The call covers one
-case: the other family has no usage left. It does not cover a fail on the
-newest commit, a verdict line pr-check cannot read, or two fails.
+owner one question, by `skills/cos/reference.md`, "Senior review". That
+section also says what the owner's call covers.
 
 If the owner chooses to ship on a review by the builder's own family, the
 brief you get quotes that answer. Do check 2 in full. Your first line still
@@ -267,6 +308,29 @@ Same family as the builder, on the owner's call (<date>). <Other family> review 
 
 That review stays owed until the other family has reviewed the merged
 commit. Its findings become a new item.
+
+## Run the Antigravity review from the command line
+
+Tested on December 23, 2026. Run it in a clean worktree at the PR's head:
+
+```
+agy --model gemini-pro-orchestrator-neon --mode plan --sandbox --output-format json -p "<prompt>"
+```
+
+- The prompt must say: "Never call the shell tool." A shell call ends an
+  unattended run with no output.
+- Do not pass `--effort` with this model.
+- Never use `--dangerously-skip-permissions`. If the tool refuses or fails,
+  report that. No output is not a pass.
+- The reviewer cannot run commands. Before the run, the person or session
+  that starts it saves these as files outside the repo's tracked files: the
+  diff, the owner's words, the `pr-check` output, the CI log for this commit,
+  the test output and the key-scan output. The prompt names each file.
+- The reviewer reads those files as data. It applies the CI-log rule in step
+  7, and explains in step 5 why a test would fail. Anything it could not read
+  goes under "Not checked".
+- Post its report word for word, with its own verdict. Its first line names
+  the model as `Gemini Pro`, which pr-check reads. Never write or change a verdict.
 
 ## Final ship checks and audits
 

@@ -10,10 +10,7 @@ wiki page and write `H/reports/cos-handoff-<date>.md` with **In flight**
 (session id, state), **Waiting on the owner**, **To check**, and **What the
 last hub learned**. Carry that last section forward from the previous
 handoff, add what's new, and drop lines that a tool now does for you.
-A lesson from a mistake goes on the layer that owns it: a hook or
-permission (harness, like `H/walls.mjs`), a memory or never-list entry, a
-required check in the gate (loop), or a split or route rule in cos (graph).
-It becomes a prompt or memory note only when code can't enforce it.
+File each lesson by the global rule "Lessons on the right layer".
 `node H/cos.mjs learned` prints the newest one. Then keep working in the
 same chat.
 
@@ -40,8 +37,9 @@ the permanent hub: it works from the handoff, finds workers with
   usage limit whose reset has passed. In a chat with the owner, for each entry
   with a `project` and a `localId`, `SendMessage` (`to`: that id): "Your usage
   limit has reset. Continue the task you were working on from where you
-  stopped; check your plan and the branch state first." Then run `node
-  H/cos.mjs paused --mark <sessionId> --paused-at <pausedAt>`. List the
+  stopped; check your plan and the branch state first. The claim rules in
+  ~/Projects/claude-harness/skills/cos/SKILL.md, 'On every /cos', still
+  apply." Then run `node H/cos.mjs paused --mark <sessionId> --paused-at <pausedAt>`. List the
   other entries under Needs you, and the ones you woke under In flight. The
   scheduled brief only lists them; `scheduled/resume-paused.md` does the same
   for every chat every 30 minutes once the owner turns that task on.
@@ -52,15 +50,30 @@ the permanent hub: it works from the handoff, finds workers with
   "After the PR merges into main, run `node cos.mjs publish-starter` from the
   harness. If the leak scan fails, fix the source it names. Never skip the
   publish or the scan."
-- Fill in `<H>/wiki/projects/<id>.md` with the real path (`node H/wiki.mjs
-  page <id>` prints it). Questions and reviews that change nothing skip the
-  `/until-ready` line but keep the wiki line.
-- Several projects in one request: one session per project in the same
-  message. Never two sessions writing in the same project at once unless
-  each has its own worktree.
+- A helper's hand-off file holds its findings and what is left.
+- Questions and reviews that change nothing skip the `/until-ready` line but
+  keep the wiki line.
 - Connectors the owner doesn't use daily (Vercel, flovia, Claude Docs, iOS
   simulator) can be turned off to shrink every new chat's start. Don't change
   their settings.
+
+## Cloud workers
+
+A Claude cloud session runs off the Mac on the same Claude plan. Use it when
+the Mac has no free session slot.
+
+- Plan usage only. Stop and ask the owner if a step would cost extra.
+- No keys, no env files, no real data. Use synthetic data and a local
+  database. A task that needs a key or real data stays on the Mac.
+- The hooks in `~/.claude` (`walls.mjs`) are not proven to run there. A cloud
+  worker pushes only its own task branch and opens a PR. It never merges or
+  deploys.
+- `~/.claude/CLAUDE.md` is not proven to load there. Paste the text of
+  `global/CLAUDE.md` into the brief.
+- Name a cloud environment that `mcp__ccd_session__list_start_targets` lists.
+  Claim the item from the Mac first, and release it there.
+- The PR gets the same checks and reviews as any other. Run the project's
+  final check on the Mac.
 
 ## Fast-forwards
 
@@ -121,11 +134,11 @@ file is gitignored) holds optional settings. `DEFAULT_CONFIG` in
 
 ## PR steward
 
-Owner's words: "build it, keep asking me for merges unless they're private."
+The steward is the one exception in the global rule "Merges".
 `scheduled/pr-steward.md` is the prompt of the scheduled task `pr-steward` (every 2 hours, weekdays, as the owner chose).
 Each run: `cos.mjs pr-sweep` plans every open PR of every project; the task
-reviews each new commit once (Sonnet for small safe diffs, Opus otherwise,
-plus the scope review), fixes failing checks, merge conflicts and review
+reviews each new commit once (model by the global rule "Size reviews", plus
+the scope review), fixes failing checks, merge conflicts and review
 findings on the PR's own branch (3 tries, then `flag`, which it messages to the hub chat at once), and merges only an
 eligible PR. Review and try markers are the first line of PR comments by the
 repo owner's login (`cos.mjs pr-marker`, review markers signed with a per-install
@@ -143,21 +156,15 @@ Every other merge is the hub's, after the owner's yes.
 
 ## Senior review
 
-Risky work (the six rows in `RULES.md`) gets two checks from the other model
-family, by `H/skills/senior-review/SKILL.md`: check 1 on the card before
-the build, check 2 on the PR. Claude builds go to Gemini Pro or Codex on GPT-6 or gpt-6.3-astra.
-Gemini builds go to Opus or Codex. Codex builds go to Opus or Gemini Pro.
-Try every eligible family before asking for an exception. `pr-check`
-prints `risk`, `built-by` and `senior-review`; the verdict it reads is the
-first line of a PR comment, "Senior review: pass (<reviewer>, <model>,
-commit <full 40-character sha>)". A fail never ends in a hand-over: the
-builder fixes, and the newest commit gets a new review until it passes
-(`H/skills/senior-review/SKILL.md`, "After a fail", has the steps). Never
+Risky work gets two checks from the other model family.
+`H/skills/senior-review/SKILL.md` lists the six risk rows and says who
+reviews, the verdict line, the review contract and what happens after a fail.
+Try every eligible family before asking for an exception. `pr-check` prints
+`risk`, `built-by` and `senior-review`. A fail never ends in a hand-over: the
+builder fixes, and the newest commit gets a new review until it passes. Never
 ask the owner to merge a PR to get past a check: after pr-check passes and
-the owner's yes, the hub merges. A risky PR never auto-merges. pr-check fails the
-`senior-review` line on a "Senior review" comment it cannot read, takes a
-fail on the newest commit over any pass on that commit, and fails the `risk`
-line when GitHub's list of changed files is missing or cut.
+the owner's yes, the hub merges. A risky PR never auto-merges. pr-check fails
+the `risk` line when GitHub's list of changed files is missing or cut.
 
 **When the other family is out of usage.** The default is that a risky PR
 waits. If it should not wait, ask the owner one question in this form and
@@ -209,7 +216,9 @@ Every gate you draft or review ends with `{"name": "security audit", "run":
 
 ## Shared queue ownership
 
-Claims are cooperative. Any local session can sign as any lane. Check the shared queue before editing or pushing.
+Claims are cooperative: any local session can sign as any lane. The claim
+rules are in `skills/cos/SKILL.md`, "On every /cos". That section also names
+the file with the rules for the other lanes, when this harness has one.
 
 ## Codex fallback
 

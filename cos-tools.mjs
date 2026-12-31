@@ -14,7 +14,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { reservations } from './coord.mjs';
 import { checkLedger, section, unfenced } from './scope-check.mjs';
-import { builtBy, DEFAULT_APPROVAL, owedLineFor, RISK_ROW_NAMES, RISKY_LINES, RISKY_PATH, redteamPaths, resolveApproval, reviewClean, reviewOfHead, riskMark, riskOf, seniorVerdict, isStrongReview, strongReviewWhy, tierOf } from './pr-policy.mjs';
+import { builtBy, DEFAULT_APPROVAL, looksToRead, owedLineFor, RISK_ROW_NAMES, RISKY_LINES, RISKY_PATH, redteamPaths, resolveApproval, reviewClean, reviewOfHead, riskMark, riskOf, seniorVerdict, isOpusReview, isStrongReview, strongReviewWhy, tierOf } from './pr-policy.mjs';
 
 export { RISKY_LINES, riskOf, strongReviewWhy };
 
@@ -215,7 +215,10 @@ export function evaluatePr(pr, { allowNoChecks = false, publicBase = null, appro
   else if (mark.invalid !== undefined) add('risk', 'FAIL', `the "Risk:" line is not a yes with a row, or a no: ${RISK_HOW}`);
   else if (cut && !risk) add('risk', 'FAIL', `the risk cannot be checked: ${cut}. Run pr-check again; if the list stays short, the owner looks at this PR`);
   else if (!mark.risky && pathRisk) add('risk', 'FLAG', `the body says "Risk: no" but the paths are risky (${pathRisk}). The paths win: a mark can raise the risk, never lower it`);
-  else add('risk', 'pass', risk ? `risky: ${risk}` : 'not risky');
+  else if (!risk && mark.looks) {
+    const read = files.filter(looksToRead);
+    add('risk', 'pass', `not risky: looks or wording only${read.length ? `. File names cannot prove it: the Opus reviewer reads ${read.join(', ')} for a form, script, link, price or other behaviour` : ''}`);
+  } else add('risk', 'pass', risk ? `risky: ${risk}` : 'not risky');
 
   const builder = builtBy(body);
   const BUILT_HOW = 'add "Built by: <agent>, <model>", for example "Built by: Claude Code, Sonnet", "Built by: Antigravity, Gemini Pro" or "Built by: Codex"';
@@ -229,9 +232,13 @@ export function evaluatePr(pr, { allowNoChecks = false, publicBase = null, appro
 
   // A large or risky diff needs a strong reviewer. The whole scope verdict goes (its model is not the code reviewer's), and "Opus was out of usage" is not an Opus review.
   const strongWhy = [strongReviewWhy(pr, files), declared].filter(Boolean).join('; ') || null;
-  const strong = !!senior?.strongPass || reviewLines.some((l) => isStrongReview(l.replace(/scope[\s-]review(?:er)?\b[^;\n]*/gi, '')));
+  const strongLines = reviewLines.map((l) => l.replace(/scope[\s-]review(?:er)?\b[^;\n]*/gi, '')).filter(isStrongReview);
+  // The owner's yes to "looks or wording only" keeps the Opus review, so no other model and no senior pass stands in for it.
+  const strong = mark?.looks ? strongLines.some(isOpusReview) : !!senior?.strongPass || strongLines.length > 0;
   if (!strongWhy) add('review-model', 'n/a', `under ${RISKY_LINES} lines and not risky: a Sonnet review is enough`);
-  else add('review-model', strong ? 'pass' : 'FAIL', strong ? `large or risky (${strongWhy}) and a strong review passed the model check` : `large or risky (${strongWhy}) but no review line names Opus or Gemini Pro. Such a diff needs an Opus reviewer (Antigravity: Gemini Pro): run one on the final diff and name it ("Independent review: <reviewer>, Opus")`);
+  else if (strong) add('review-model', 'pass', `large or risky (${strongWhy}) and a strong review passed the model check`);
+  else if (mark?.looks) add('review-model', 'FAIL', `large or risky (${strongWhy}) but no review line names Opus alone. The label needs an Opus reviewer: run one on the final diff and name it on its own line ("Independent review: <reviewer>, Opus")`);
+  else add('review-model', 'FAIL', `large or risky (${strongWhy}) but no review line names Opus or Gemini Pro. Such a diff needs an Opus reviewer (Antigravity: Gemini Pro): run one on the final diff and name it ("Independent review: <reviewer>, Opus")`);
 
   const rt = [...new Set([...files.filter((f) => RISKY_PATH.test(f)), ...redteamPaths(files)])];
   if (!rt.length) add('red-team', 'n/a', 'no risky or red-team paths');

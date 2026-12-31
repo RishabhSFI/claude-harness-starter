@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -24,7 +24,9 @@ jobs:
       # The starter leak scan flags the local username and git user.name anywhere in shipped text, this file
       # included. The runner's "runner" (and a git name like "ci") are ordinary words in the skills, so the tests
       # run as a user with a random name made here.
+      # Our own machine keeps its files between runs and already runs as such a user, so it needs no copy and no sudo.
       - name: Make a test user
+        if: runner.environment == 'github-hosted'
         run: |
           u="tu$RANDOM$RANDOM"
           echo "TEST_USER=$u" >> "$GITHUB_ENV"
@@ -37,5 +39,9 @@ jobs:
           sudo -u "$u" -H git config --global init.defaultBranch main
       # The runner's home folder is closed to other users, so the tests run from a copy.
       - name: Run the tests
+        if: runner.environment == 'github-hosted'
         working-directory: /srv/harness
         run: sudo -u "$TEST_USER" -H env "PATH=$PATH" CI=true node --test test/*.test.mjs
+      - name: Run the tests on our own machine
+        if: runner.environment != 'github-hosted'
+        run: CI=true node --test test/*.test.mjs

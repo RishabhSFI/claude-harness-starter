@@ -9,6 +9,10 @@
       "run": "node --test test/*.test.mjs"
     },
     {
+      "name": "rule dupes",
+      "run": "node rule-dupes.mjs"
+    },
+    {
       "name": "status smoke",
       "run": "node cos.mjs status --no-gh > /dev/null"
     },
@@ -28,7 +32,8 @@
   "rules": [
     "Don't edit files inside the project repos listed in projects.json. The harness only reads them.",
     "Don't edit test/ to get through the gate.",
-    "No npm dependencies: Node built-ins and Python standard library only."
+    "No npm dependencies: Node built-ins and Python standard library only.",
+    "While you work, `node gate/queue.mjs run -- node gate/changed-tests.mjs` runs the tests of the changed files. This gate runs them all."
   ],
   "tries": 5
 }

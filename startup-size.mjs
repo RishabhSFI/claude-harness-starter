@@ -1,6 +1,6 @@
 // `cos.mjs startup`: what loads into every session before the owner types anything, in bytes and rough tokens
 // (chars / 4), and which of it changes from session to session (which breaks prompt caching).
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -57,10 +57,32 @@ export function measure({ claudeDir = join(homedir(), '.claude'), home = homedir
   return { items, total };
 }
 
+// The text every session loads before the first prompt: CLAUDE.md with its imports and the memory index.
+export const ALWAYS_CAP = 6144;
+const ALWAYS = new Set(['CLAUDE.md + imports', 'MEMORY.md index']);
+export const alwaysLoaded = (m) => m.items.filter((it) => ALWAYS.has(it.name)).reduce((a, it) => a + it.bytes, 0);
+
+/** Prints the sizes and returns the exit status: 0 within the cap, 1 over it, 2 for a bad option or a folder that does not exist. */
 export function main(argv = process.argv.slice(2)) {
-  const i = argv.indexOf('--claude-dir');
-  const m = measure(i >= 0 ? { claudeDir: resolve(argv[i + 1]) } : {});
-  if (argv.includes('--json')) { console.log(JSON.stringify(m)); return; }
+  const opts = { claudeDir: join(homedir(), '.claude'), cwd: process.cwd() };
+  const folders = [['claudeDir', '--claude-dir'], ['cwd', '--cwd']];
+  for (const [key, name] of folders) {
+    const i = argv.indexOf(name);
+    if (i >= 0) {
+      const value = argv[i + 1];
+      if (!value || value.startsWith('--')) { console.error(`startup: ${name} needs a folder`); return 2; }
+      opts[key] = resolve(value);
+    }
+  }
+  for (const [key, name] of folders) {
+    if (!statSync(opts[key], { throwIfNoEntry: false })?.isDirectory()) { console.error(`startup: ${name}: no such folder: ${opts[key]}`); return 2; }
+  }
+  const m = measure(opts);
+  const always = alwaysLoaded(m);
+  const status = always > ALWAYS_CAP ? 1 : 0;
+  if (argv.includes('--json')) { console.log(JSON.stringify({ ...m, always, cap: ALWAYS_CAP })); return status; }
   for (const it of m.items) console.log(`${it.name.padEnd(26)} ${String(it.bytes).padStart(6)} B  ~${String(it.tokens).padStart(5)} tok${it.varies.length ? `   VARIES: ${it.varies.join(', ')}` : ''}`);
   console.log(`${'Total'.padEnd(26)} ${String(m.total.bytes).padStart(6)} B  ~${String(m.total.tokens).padStart(5)} tok`);
+  console.log(`Always loaded (CLAUDE.md + imports + MEMORY.md): ${always} B, cap ${ALWAYS_CAP} B: ${status ? 'OVER' : 'ok'}`);
+  return status;
 }

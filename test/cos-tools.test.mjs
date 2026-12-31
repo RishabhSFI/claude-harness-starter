@@ -496,14 +496,14 @@ describe('cap and worker-model', () => {
 });
 
 describe('always-loaded text stays short, each rule in one place', async () => {
-  const { readFileSync: read } = await import('node:fs');
+  const { existsSync: exists, readFileSync: read } = await import('node:fs');
   const root = new URL('..', import.meta.url);
   const text = (p) => read(new URL(p, root), 'utf8');
-  const { NEVER_SHIP } = await import('../make-starter.mjs');
+  const inStarter = !exists(new URL('make-starter.mjs', root));
+  const { NEVER_SHIP } = inStarter ? { NEVER_SHIP: [] } : await import('../make-starter.mjs');
   const covered = (f) => NEVER_SHIP.some((n) => (n.path.endsWith('/') ? f.startsWith(n.path) : n.path === f));
 
-  test('size budgets', () => {
-    assert.ok(Buffer.byteLength(text('global/CLAUDE.md')) <= 7700, 'global/CLAUDE.md grew past its budget');
+  test('size budget of the cos skill', () => {
     assert.ok(Buffer.byteLength(text('skills/cos/SKILL.md')) <= 17 * 1024, 'the cos skill grew past 17 KB; move detail to reference.md');
   });
 
@@ -514,12 +514,16 @@ describe('always-loaded text stays short, each rule in one place', async () => {
     assert.doesNotMatch(skill, /never end a turn with a status-only message/i, 'turn-end rule is in global/CLAUDE.md only');
     assert.match(text('global/CLAUDE.md'), /COMPLETED and successful/);
     assert.match(text('global/CLAUDE.md'), /git remote get-url origin/);
+    assert.match(text('global/CLAUDE.md'), /six-phase `security-audit` skill only when the owner asks or before a project first goes public/);
+    const review = text('skills/senior-review/SKILL.md');
+    assert.match(review, /Both directions count: a check that passes a bad case, and a check that\s+refuses or stops normal work/);
+    assert.doesNotMatch(review + skill, /fail-closed/i, 'a fail-closed finding can block a review');
     assert.match(skill, /relayed between sessions doesn't count/);
     assert.match(skill, /Never switch any session\s+out of auto mode/);
     assert.match(skill, /reference\.md/);
   });
 
-  test('the new files ship in the starter, and the real config does not', () => {
+  test('the new files ship in the starter, and the real config does not', { skip: inStarter && 'a starter has no generator' }, () => {
     for (const f of ['cos-tools.mjs', 'cos.config.example.json', 'skills/cos/reference.md', 'test/cos-tools.test.mjs']) assert.equal(covered(f), false, f);
     assert.match(text('.gitignore'), /^cos\.config\.json$/m);
   });
@@ -542,7 +546,7 @@ describe('risk test and senior review', () => {
     assert.equal(riskOf({ additions: 278 }, ['tests/ShopSpec.lua', 'tests/RoundSpec.lua']), null, '278 lines of tests are not risky');
     assert.equal(riskOf({ additions: 626 }, ['docs/guide.md', 'docs/shots/login-375.png', 'README.md']), null, 'docs and a screenshot named login are not risky');
     assert.deepEqual(riskRows(['lib/billing.ts', 'lib/auth.ts', 'app/page.tsx']).map((r) => r.row), [1, 2]);
-    for (const f of ['walls.mjs', 'test/walls.test.mjs', 'gate/leak-scan.mjs', 'install.sh', '.claude/settings.json', '.husky/pre-commit', 'gate/hooks/pre-commit', 'gate/key-scan.mjs', '.key-scan-allow', 'AGENTS.md', 'GEMINI.md', 'global/CLAUDE.md', 'RULES.md', 'skills/red-team/SKILL.md', 'skills/senior-review/SKILL.md', 'skills/cos/reference.md', 'agents/pass-reviewer.md', 'scheduled/pr-steward.md']) assert.match(riskOf({}, [f]) ?? '', /row 6/, f);
+    for (const f of ['walls.mjs', 'test/walls.test.mjs', 'gate/leak-scan.mjs', 'install.sh', '.claude/settings.json', '.husky/pre-commit', 'gate/hooks/pre-commit', 'gate/key-scan.mjs', '.key-scan-allow', 'AGENTS.md', 'GEMINI.md', 'global/CLAUDE.md', 'RULES.md', 'skills/red-team/SKILL.md', 'skills/senior-review/SKILL.md', 'skills/cos/reference.md', 'agents/pass-reviewer.md', 'scheduled/pr-steward.md', 'rule-dupes.mjs', 'test/rule-dupes.test.mjs', 'startup-size.mjs', 'test/startup-size.test.mjs', 'test/startup-cap.test.mjs', 'gate/changed-tests.mjs', 'test/changed-tests.test.mjs']) assert.match(riskOf({}, [f]) ?? '', /row 6/, f);
     for (const f of ['wiki/topics/release-policy.md', 'reports/2026-12-16.md', 'skills/wiki/SKILL.md', 'mc/server.mjs', 'docs/auth-notes.md']) assert.equal(riskOf({}, [f]), null, f);
     assert.match(riskOf({}, ['docs/secrets.md']), /row 4/, 'a doc named for secrets is still checked');
     for (const f of ['tests/auth.spec.ts', 'tests/PurchaseSpec.lua', 'src/billing.test.ts', 'e2e/login.ts', '__tests__/delete-account.js']) assert.equal(riskOf({}, [f]), null, `${f}: a test of risky code is not risky`);
@@ -581,6 +585,65 @@ describe('risk test and senior review', () => {
     assert.match(line(raised, 'risk').note, /risky: the body marks row 5 public on merge/);
     assert.ok(failing(raised, 'senior-review'), 'a declared row needs the senior review even on safe paths');
     assert.ok(failing(raised, 'review-model') || line(raised, 'review-model').status === 'pass', 'and a strong reviewer');
+  });
+
+  const looksBy = (who) => `${BODY.replace('Risk: no', 'Risk: no (looks or wording only)').split('\n').filter((l) => !/independent review/i.test(l)).join('\n')}\n- [x] Independent review: ${who}\n`;
+  const looks = looksBy('fresh session, Opus');
+  const site = ['app/site.css', 'app/start/page.tsx', 'components/marketing/BarePage.tsx', 'components/marketing/Sections.tsx', 'components/Hero.tsx', 'content/home-copy.json', 'locales/fr.json', 'public/shot.png', 'public/logo.svg', 'fonts/body.woff2', 'docs/changes/start.md', 'e2e/public.spec.ts'].map((path) => ({ path }));
+
+  test('"Risk: no (looks or wording only)" passes a site style and copy change with an Opus review and no senior review', () => {
+    const r = evaluatePr(good({ body: looks, files: site }), TRUSTED);
+    assert.equal(line(r, 'risk').status, 'pass');
+    assert.match(line(r, 'risk').note, /^not risky.*the Opus reviewer reads .*app\/start\/page\.tsx/);
+    assert.equal(line(r, 'senior-review').status, 'n/a');
+    assert.equal(line(r, 'review-model').status, 'pass');
+    assert.equal(r.ok, true, JSON.stringify(r.lines));
+  });
+
+  test('"looks or wording only" needs an Opus reviewer whatever the size, and the steward asks for one', () => {
+    for (const who of ['fresh session, Sonnet', 'Antigravity, Gemini Pro', 'fresh session, Sonnet (Opus was out of usage)', 'Antigravity, Gemini Pro, not Opus', 'Claude, not Claude Opus', 'Gemini Pro instead of Opus', 'Claude, but not Opus']) {
+      const r = evaluatePr(good({ body: looksBy(who), files: [{ path: 'app/site.css' }], additions: 1, deletions: 1 }), TRUSTED);
+      assert.ok(failing(r, 'review-model'), who);
+      assert.match(line(r, 'review-model').note, /Opus reviewer/);
+    }
+    for (const label of ['no (looks or wording only)', 'no, wording only', 'No (looks only)', 'no (only looks or wording)']) assert.match(strongReviewWhy({ body: `Risk: ${label}`, additions: 1 }, ['app/site.css']) ?? '', /looks or wording only/, label);
+    assert.equal(strongReviewWhy({ body: BODY, additions: 1 }, ['app/site.css']), null, 'a PR without the label keeps the size rule');
+  });
+
+  test('an Opus review that only names the builder session after "not" still counts', () => {
+    const files = [{ path: 'app/site.css' }];
+    for (const who of ['fresh session, Opus 5.6 (not the Opus session that built it)', 'fresh session, Opus, not the Claude Opus builder']) assert.equal(line(evaluatePr(good({ body: looksBy(who), files, additions: 1, deletions: 1 }), TRUSTED), 'review-model').status, 'pass', who);
+  });
+
+  test('only a whole "looks or wording" reason is the label', () => {
+    const looksOf = (risk) => riskMark(`Risk: ${risk}`).looks;
+    for (const l of ['no (looks or wording only)', 'no (_looks or wording only_)', 'no (looks or wording) only', 'no, only the wording', 'no (looks/wording only)', 'no (looks & wording only)', 'no (looks or wording only, existing page)', 'no (looks or wording only — hero copy)', 'no (wording only: hero)', 'no (looks or wording, hero copy)', 'no (looks and/or wording only)', 'no (just looks or wording)', 'No risk (looks or wording only)', 'no looks or wording only', 'no: (looks or wording only)', 'no (wording-only)', 'no ("looks or wording only")', 'no (`looks or wording only`)', 'no [looks or wording only]', 'no (looks or wording changes only)', 'no (looks or wording only in the hero)', 'no (looks, wording only)', 'no looks or wording']) assert.equal(looksOf(l), true, l);
+    for (const l of ['no', 'no (signed-in screen, wording only)', 'no, it looks like an internal script only', 'no (tests only)', 'no, looks fine', 'no (wordings file)', 'no, only looks up a cached value', 'no wording or looks change', 'no, only looks at the log file', 'no (only wording-parser tests)', 'no looks, wording or behaviour change', 'no (only)', 'no (looks, layout or wording only)', 'no (looks, layout and wording of a signed-in screen)', 'no (looks and wording of a signed-in screen)', 'no (wording, layout)', 'no (wording, prices and tax are untouched)', 'no looks or wording changes']) assert.equal(looksOf(l), false, l);
+  });
+
+  test('"looks or wording only" does not cover a money, sign-in, data, settings or check file in the diff', () => {
+    for (const path of ['lib/billing.ts', 'lib/auth.ts', 'db/migrations/1.sql', 'vercel.json', 'walls.mjs']) {
+      const r = evaluatePr(good({ body: looks, files: [...site, { path }] }), TRUSTED);
+      assert.equal(line(r, 'risk').status, 'FLAG', path);
+      assert.ok(failing(r, 'senior-review'), path);
+    }
+  });
+
+  test('"looks or wording only" does not cover a file that can hold behaviour; without the label the same PR is judged as before', () => {
+    const behaviour = [
+      'components/ContactForm.tsx', 'app/api/lead/route.ts', 'components/Analytics.tsx', 'lib/gtm.ts', 'public/_redirects', 'public/_headers', 'package.json', 'lib/db.ts', 'lib/tenant.ts', 'content/plans.json', 'supabase/functions/lead/index.ts',
+      'app/start/actions.ts', 'app/layout.tsx', 'components/ContactForm/index.tsx', 'components/ThemeContext.tsx', 'components/PlanCard.tsx', 'app/plans/page.tsx', 'content/plans.md', 'content/plans-copy.json', 'content/post.mdx', 'tailwind.config.ts', 'public/robots.txt', 'public/site.webmanifest', 'public/brochure.pdf', 'prompts/reply.md', 'CNAME',
+      'content/pricing.md', 'docs/costs.md', 'content/subscriptions.md', 'refund.md', 'checkout.md', 'pricelist.md',
+      'components/LeadFormSection.tsx', 'components/ContactFormCard.tsx', 'app/contact-form/page.tsx', 'components/AnalyticsHeader.tsx', 'components/TrackingImage.tsx', 'app/redirect/page.tsx', 'app/api/hero.tsx', 'components/ConsentBanner.tsx',
+    ];
+    for (const path of behaviour) {
+      const files = [...site, { path }];
+      const labelled = evaluatePr(good({ body: looks, files }), TRUSTED);
+      assert.equal(line(labelled, 'risk').status, 'FLAG', path);
+      assert.ok(line(labelled, 'risk').note.includes(path), path);
+      assert.ok(failing(labelled, 'senior-review'), path);
+      assert.equal(line(evaluatePr(good({ files }), TRUSTED), 'senior-review').status, 'n/a', `${path} without the label`);
+    }
   });
 
   test('the "Built by:" line names the family; a risky PR fails without it, a safe one is only flagged', () => {

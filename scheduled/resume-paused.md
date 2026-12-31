@@ -48,7 +48,7 @@ don't message anyone else.
    `local_…` id), or with `mcp__ccd_session_mgmt__send_message`
    (`session_id`) if `SendMessage` can't reach it:
 
-   > Your usage limit has reset. Continue the task you were working on from where you stopped; check your plan and the branch state first.
+   > Your usage limit has reset. Continue the task you were working on from where you stopped; check your plan and the branch state first. The claim rules in ~/Projects/claude-harness/skills/cos/SKILL.md, 'On every /cos', still apply.
 
 4. If the send was delivered or queued, run
    `node ~/Projects/claude-harness/cos.mjs paused --mark <sessionId> --paused-at <pausedAt>`

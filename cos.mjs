@@ -1213,7 +1213,7 @@ function main() {
   }
 
   if (command === 'startup') {
-    import('./startup-size.mjs').then((m) => m.main(rest));
+    import('./startup-size.mjs').then((m) => { process.exitCode = m.main(rest); });
     return;
   }
 

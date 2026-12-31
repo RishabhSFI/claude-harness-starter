@@ -32,7 +32,7 @@ const signed = (a, key) => createHmac('sha256', key).update(`review|${a.commit}|
 // leak a secret, go public, or weaken the checks. Size is not part of it. A risky PR needs a senior review by the other
 // model family (skills/senior-review/SKILL.md). Row 5 (public on merge) has no path rule: the PR body's "Risk:" line carries it.
 // The path words are a backstop. The builder's "Risk:" line can raise the risk and can never lower what a path shows.
-const GATE_CODE = 'walls|pr-policy|cos-tools|cos|scope-check|pr-sweep|qa-gate|leak-scan|key-scan|security-audit|until-ready|fingerprint|ready|coord|make-starter|make-codex-starter|starter-update';
+const GATE_CODE = 'walls|pr-policy|cos-tools|cos|scope-check|pr-sweep|qa-gate|leak-scan|key-scan|security-audit|until-ready|fingerprint|ready|coord|make-starter|make-codex-starter|starter-update|rule-dupes|startup-size|startup-cap|changed-tests';
 // Row 6: the gate's own code and its tests (everything under a gate/ folder), the project registry the gate reads, CI and hook settings, commit hooks,
 // the key scan's allow list, and the rule files the agents and reviewers follow.
 export const GATE_PATH = new RegExp(
@@ -101,10 +101,27 @@ export function riskRows(files, { tests = false } = {}) {
   return [...byRow].sort((a, b) => a[0] - b[0]).map(([row, paths]) => ({ row, name: RISK_ROW_NAMES[row], paths }));
 }
 
+// The label "Risk: no (looks or wording only)" takes a change to an already public page out of row 5. It covers only files that hold looks or wording.
+const STYLE_FILE = /\.(css|scss|sass|less)$/i;
+const COPY_FILE = /(^|[/_.-])(copy|wording|strings|translations)\.(json|ya?ml)$|(^|\/)(locales|messages|i18n|translations)\/[a-z]{2}(-[a-z]{2})?\.json$/i;
+// Markup counts by the last word of its name: a page or a plain display part. A form, a layout (it holds the scripts) or an unknown name does not.
+const DISPLAY = ['page', 'sections?', 'hero', 'header', 'footer', 'banner', 'wordmark', 'logo', 'icons?', 'cards?', 'heading', 'title', 'text', 'copy', 'testimonials?', 'gallery', 'image', 'picture', 'badge', 'divider', 'grid'];
+const MARKUP_FILE = new RegExp(`(?:${DISPLAY.map((w) => `(?:^|[/_-])${w}|${w[0].toUpperCase()}${w.slice(1)}`).join('|')}|(?:^|/)index(?=\\.html$))\\.(?:tsx|jsx|vue|svelte|astro|html)$`);
+const PRICE_DATA = new RegExp(['plans?', 'prices?', 'tiers?', 'fees?', 'rates?', 'discounts?', 'coupons?', 'pricing', 'price-?lists?', 'costs?', 'subscriptions?', 'refunds?', 'checkout', 'billing', 'payments?'].map(rtWord).join('|'));
+// A word in a markup path that says the file does more than show something.
+const BEHAVIOUR = new RegExp(['forms?', 'scripts?', 'analytics', 'tracking', 'tracker', 'consent', 'redirects?', 'api'].map(rtWord).join('|'));
+/** A markup file or an SVG: its name does not show what changed inside, so the Opus reviewer reads it. */
+export const looksToRead = (f) => (MARKUP_FILE.test(f) && !BEHAVIOUR.test(f)) || /\.svg$/i.test(f);
+/** Whether "looks or wording only" can cover the file: styles, pictures, video, fonts, tests, copy, plain docs, and the files above. */
+export const coversLooks = (f) => STYLE_FILE.test(f) || (MEDIA_FILE.test(f) && !/\.pdf$/i.test(f)) || TEST_FILE.test(f) || (!PRICE_DATA.test(f) && (COPY_FILE.test(f) || plainDoc(f) || looksToRead(f)));
+
 /** Why a PR is risky by its paths (needs the other family's senior review), or null. Size is not part of it. */
 export function riskOf(pr, files) {
   const rows = riskRows(files);
-  return rows.length ? rows.map((r) => `row ${r.row} ${r.name}: ${short(r.paths)}`).join('; ') : null;
+  const why = rows.map((r) => `row ${r.row} ${r.name}: ${short(r.paths)}`);
+  const beyond = riskMark(pr?.body)?.looks ? files.filter((f) => !coversLooks(f) && !rows.some((r) => r.paths.includes(f))) : [];
+  if (beyond.length) why.push(`row 5 ${RISK_ROW_NAMES[5]}: "looks or wording only" does not cover ${short(beyond)}`);
+  return why.length ? why.join('; ') : null;
 }
 
 /** Why a PR's review needs a strong model (Opus or Gemini Pro), or null when a Sonnet review is enough. */
@@ -112,6 +129,7 @@ export function strongReviewWhy(pr, files) {
   const size = sizeOf(pr);
   const why = [];
   if (size >= RISKY_LINES) why.push(`${size} changed lines`);
+  if (riskMark(pr?.body)?.looks) why.push('the body says looks or wording only');
   const risk = riskOf(pr, files);
   if (risk) why.push(`risky paths (${risk})`);
   // Nothing that the path rule on main sends to a strong reviewer may need less here, tests and merge names included.
@@ -131,6 +149,8 @@ const FAMILIES = [
 export const familiesIn = (text) => FAMILIES.filter(([, re]) => re.test(String(text ?? ''))).map(([name]) => name);
 /** A review line names a strong model and no weaker one ("Sonnet, instead of Gemini Pro" is not strong). */
 export const isStrongReview = (text) => STRONG_MODEL.test(text) && !WEAK_MODEL.test(text);
+/** A strong review by Opus and no other family ("Gemini Pro, not Opus" is not one). */
+export const isOpusReview = (text) => isStrongReview(text) && /\bopus\b/i.test(text) && familiesIn(text).join() === 'claude' && !/\b(?:not|no|without|instead of|rather than)\s+(?:an?\s+)?(?:claude\s+)?opus\b/i.test(text);
 /** Opus or Gemini Pro, and not "Opus was out of usage". */
 const WEAK_MODEL = /\b(?:sonnet|haiku|flash|lite|mini|nano)\b/i;
 const OPUS_OR_GEMINI_PRO = /\b(?:opus|gemini(?:[\s-]+[\d.]+)?[\s-]+pro)\b(?![^\n]{0,12}\b(?:was\b|unavailable|out of|failed|skipped|did not|didn't))/i;
@@ -159,7 +179,26 @@ export function builtBy(body) {
   return lines.length ? { text: lines.join('; '), families: [...new Set(lines.flatMap(familiesIn))] } : null;
 }
 
-/** The body's "Risk:" mark: {risky, rows, text}, {invalid: text} for a line that is not "no" or "yes (row N)", or null when there is none. Any "yes" line wins. */
+const LABEL_RUN = /^(?:(?:only|just|the|looks|wording|and|or|changes?)(?![a-z0-9])[\W_]*)+/i;
+/**
+ * Whether a "no" gives "looks or wording only" as its reason. The reason must open with a run of label words.
+ * The run must end the line or stop at punctuation, so "no, only looks up a value" is an ordinary no.
+ * A note may follow when the run says "only" or names both words, so "no (wording, layout)" is an ordinary no.
+ */
+function saysLooks(line) {
+  const [, mark, reason] = /^no(?:\s+risk)?(?![a-z0-9])([\W_]*)(.*)$/i.exec(line) ?? [];
+  const run = LABEL_RUN.exec(reason ?? '')?.[0];
+  if (!run) return false;
+  const words = run.toLowerCase().match(/[a-z]+/g);
+  const has = (w) => words.includes(w);
+  if (!has('looks') && !has('wording')) return false;
+  const both = has('looks') && has('wording');
+  if (!has('only') && !/[^\s_*]/.test(mark) && words.some((w) => w.startsWith('change'))) return false;
+  if (run.length === reason.length) return true;
+  if (both && words.at(-1) === 'only') return true;
+  return (both || has('only')) && /[,;:.()[\]\u2013\u2014]|\s-+\s/.test(/[\W_]*$/.exec(run)[0]);
+}
+/** The body's "Risk:" mark: {risky, rows, text} (plus looks: true when a "no" says "looks or wording only"), {invalid: text} for a line that is not "no" or "yes (row N)", or null when there is none. Any "yes" line wins. */
 export function riskMark(body) {
   const lines = bodyLines(body, 'Risk');
   if (!lines.length) return null;
@@ -167,7 +206,7 @@ export function riskMark(body) {
   const rows = [...new Set(yes.flatMap((l) => [...l.matchAll(/\brows?\s*((?:[1-6]\s*(?:,|and|&)?\s*)+)/gi)].flatMap((m) => m[1].match(/[1-6]/g) ?? [])).map(Number))].sort();
   if (yes.length) return rows.length ? { risky: true, rows, text: yes.join('; ') } : { invalid: yes[0] };
   const bad = lines.find((l) => !/^no\b/i.test(l));
-  return bad !== undefined ? { invalid: bad } : { risky: false, rows: [], text: lines[0] };
+  return bad !== undefined ? { invalid: bad } : { risky: false, rows: [], text: lines[0], looks: lines.some(saysLooks) };
 }
 
 export const DEFAULT_APPROVAL = Object.freeze({ autoMerge: true, routineMaxLines: RISKY_LINES, riskyPaths: [] });
